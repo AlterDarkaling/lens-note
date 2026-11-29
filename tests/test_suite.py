@@ -905,5 +905,66 @@ class TestEntrypointAndSmoke(unittest.TestCase):
             m_cli_fb.assert_called_once()
 
 
+class TestPackagingSpec(unittest.TestCase):
+    def test_pyinstaller_spec_excludes_heavy_qt_and_bundles_assets(self):
+        spec_path = PROJECT_ROOT / "packaging" / "lens_note.spec"
+        self.assertTrue(spec_path.is_file(), "packaging/lens_note.spec missing")
+        spec_text = spec_path.read_text(encoding="utf-8")
+        self.assertIn("report_template.html", spec_text)
+        self.assertIn("gear_aliases.json", spec_text)
+        for mod in (
+            "PySide6.QtWebEngineCore",
+            "PySide6.QtWebEngineWidgets",
+            "PySide6.QtQuick",
+            "PySide6.QtMultimedia",
+            "tkinter",
+        ):
+            self.assertIn(mod, spec_text)
+
+    def test_build_release_archive_names_and_exiftool_staging(self):
+        from packaging.build_release import format_archive_name, stage_exiftool_tools
+
+        self.assertEqual(format_archive_name("v1.1.0", "win32"), "lens-note-v1.1.0-windows-x64.zip")
+        self.assertEqual(format_archive_name("v1.1.0", "darwin"), "lens-note-v1.1.0-macos-arm64.zip")
+        self.assertEqual(format_archive_name("v1.1.0", "linux"), "lens-note-v1.1.0-linux-x64.tar.gz")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            tar_path = td / "Image-ExifTool-13.00.tar.gz"
+            src_root = td / "src_tar" / "Image-ExifTool-13.00"
+            (src_root / "lib" / "Image").mkdir(parents=True)
+            (src_root / "exiftool").write_text("#!/usr/bin/env perl\nprint '13.00';\n", encoding="utf-8")
+            (src_root / "lib" / "Image" / "ExifTool.pm").write_text("package Image::ExifTool;\n1;\n", encoding="utf-8")
+            with tarfile.open(tar_path, "w:gz") as tf:
+                tf.add(src_root, arcname="Image-ExifTool-13.00")
+
+            tools_dir = td / "staged_tools"
+            fake_proc = mock.Mock(returncode=0, stdout="13.00\n", stderr="")
+            with (
+                mock.patch.object(sys, "platform", "darwin"),
+                mock.patch("src.exiftool_setup.os.chmod"),
+                mock.patch("src.exiftool_setup.subprocess.run", return_value=fake_proc),
+            ):
+                resolved = stage_exiftool_tools(tools_dir, archive_path=str(tar_path))
+            self.assertIsNotNone(resolved)
+            self.assertTrue((tools_dir / "exiftool").is_file())
+            self.assertTrue((tools_dir / "lib" / "Image" / "ExifTool.pm").is_file())
+
+    def test_release_workflow_contains_matrix_and_smoke_test(self):
+        wf_path = PROJECT_ROOT / ".github" / "workflows" / "release.yml"
+        self.assertTrue(wf_path.is_file(), ".github/workflows/release.yml missing")
+        wf_text = wf_path.read_text(encoding="utf-8")
+        for token in (
+            "windows-latest",
+            "macos-latest",
+            "ubuntu-latest",
+            "build_release.py",
+            "SHA256SUMS.txt",
+            "softprops/action-gh-release",
+            "unittest discover",
+        ):
+            self.assertIn(token, wf_text)
+
+
 if __name__ == "__main__":
     unittest.main()

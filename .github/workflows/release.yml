@@ -1,0 +1,120 @@
+name: Build & Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release tag/version label (e.g. v1.1.0)"
+        required: false
+        default: "dev"
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: Unit Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Run zero-dependency core test suite
+        run: python -m unittest discover -s tests -v
+
+  build:
+    name: Build Portable Bundle (${{ matrix.os }})
+    needs: test
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Linux Qt runtime libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libxkbcommon0 libxcb-cursor0 libgl1
+
+      - name: Install GUI & packaging dependencies
+        run: python -m pip install --upgrade pip && pip install -r requirements-build.txt
+
+      - name: Run full tests including offscreen Qt GUI
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m unittest discover -s tests -v
+
+      - name: Resolve release version
+        id: ver
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.version }}" ]; then
+            echo "tag=${{ inputs.version }}" >> "$GITHUB_OUTPUT"
+          elif [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=dev-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build portable bundle with pre-bundled ExifTool
+        run: python packaging/build_release.py --version "${{ steps.ver.outputs.tag }}" --output-dir release_dist
+
+      - name: Upload built archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: lens-note-${{ runner.os }}
+          path: release_dist/lens-note-*
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release_assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        working-directory: release_assets
+        run: sha256sum lens-note-* > SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release_assets/lens-note-*
+            release_assets/SHA256SUMS.txt
+          body: |
+            ### 简体中文 — 下载即用便携版
+            无需安装 Python 或额外配置 ExifTool，解压压缩包即可使用（支持把照片文件夹直接拖入窗口）：
+            - **Windows (`windows-x64.zip`)**: 解压后双击 `lens-note\LensNote.exe`
+            - **macOS Apple Silicon (`macos-arm64.zip`)**: 解压后把 `LensNote.app` 拖到「应用程序」。首次打开如遇未签名提示，请 **按住 Control + 点击 → 打开**，或在终端执行：
+              `xattr -cr /Applications/LensNote.app`
+            - **Linux (`linux-x64.tar.gz`)**: 解压后运行 `./lens-note/LensNote`
+
+            ---
+
+            ### English — Ready-to-Use Portable Builds
+            Python and ExifTool are pre-bundled. Extract and run (supports folder Drag & Drop):
+            - **Windows (`windows-x64.zip`)**: Extract and run `lens-note\LensNote.exe`
+            - **macOS Apple Silicon (`macos-arm64.zip`)**: Extract `LensNote.app` to Applications. For the first launch of an unsigned build, **Right-click → Open** or run:
+              `xattr -cr /Applications/LensNote.app`
+            - **Linux (`linux-x64.tar.gz`)**: Extract and run `./lens-note/LensNote`

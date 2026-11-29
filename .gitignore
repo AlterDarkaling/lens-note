@@ -7,6 +7,14 @@ config.local.json
 # Third-party binaries
 tools/exiftool.exe
 tools/exiftool_files/
+tools/exiftool
+tools/lib/
+
+# Packaging & release artifacts
+build/
+dist/
+release_dist/
+.release_staging/
 
 # Python
 __pycache__/
