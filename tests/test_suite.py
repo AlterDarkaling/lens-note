@@ -363,6 +363,38 @@ class TestRatingSources(unittest.TestCase):
             lum_map = read_luminar_ratings(lum_db, allowed_exts={".jpg"})
             self.assertEqual(lum_map[(_norm_dir_key("/Volumes/SSD/2026/2026-05-01"), "dsc00009")], (4, 0))
 
+    def test_capture_one_dual_columns_respect_host_platform(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            c1_dual = td / "dual.cocatalogdb"
+            win_root = str((td / "WinPhotos").resolve())
+            con = sqlite3.connect(c1_dual)
+            con.executescript("""
+                CREATE TABLE ZPATHLOCATION (Z_PK INTEGER PRIMARY KEY, ZWINROOT TEXT, ZMACROOT TEXT, ZRELATIVEPATH TEXT);
+                CREATE TABLE ZIMAGE (Z_PK INTEGER PRIMARY KEY, ZIMAGELOCATION INTEGER, ZIMAGEFILENAME TEXT, ZISTRASHED INTEGER);
+                CREATE TABLE ZVARIANT (Z_PK INTEGER PRIMARY KEY, ZIMAGE INTEGER);
+                CREATE TABLE ZVARIANTLAYER (Z_PK INTEGER PRIMARY KEY, ZVARIANT INTEGER);
+                CREATE TABLE ZVARIANTMETADATA (Z_PK INTEGER PRIMARY KEY, ZLAYER INTEGER, ZBASIC_RATING INTEGER);
+            """)
+            con.execute(
+                "INSERT INTO ZPATHLOCATION VALUES (1, ?, '/Users/alice/MacPhotos', '2026-05-01')",
+                (win_root,),
+            )
+            con.execute("INSERT INTO ZIMAGE VALUES (1, 1, 'DSC00003.ARW', 0)")
+            con.execute("INSERT INTO ZVARIANT VALUES (1, 1)")
+            con.execute("INSERT INTO ZVARIANTLAYER VALUES (1, 1)")
+            con.execute("INSERT INTO ZVARIANTMETADATA VALUES (1, 1, 5)")
+            con.commit()
+            con.close()
+
+            with mock.patch.object(sys, "platform", "win32"):
+                win_map = read_capture_one_ratings(c1_dual, allowed_exts={".arw"})
+                self.assertIn((_norm_dir_key(os.path.join(win_root, "2026-05-01")), "dsc00003"), win_map)
+
+            with mock.patch.object(sys, "platform", "darwin"):
+                mac_map = read_capture_one_ratings(c1_dual, allowed_exts={".arw"})
+                self.assertIn((_norm_dir_key("/Users/alice/MacPhotos/2026-05-01"), "dsc00003"), mac_map)
+
 
 class TestScannerAndReport(unittest.TestCase):
     def test_multi_root_dedup_cache_and_html_build(self):
@@ -672,6 +704,27 @@ class TestCrossPlatformExifToolAndProgress(unittest.TestCase):
             m_chmod.assert_any_call(target_dir / "exiftool", 0o755)
             self.assertTrue(any("13.00" in msg for msg in logs))
 
+    def test_install_exiftool_fails_when_ver_check_nonzero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            tar_path = td / "Image-ExifTool-13.00.tar.gz"
+            src_root = td / "src_tar" / "Image-ExifTool-13.00"
+            (src_root / "lib" / "Image").mkdir(parents=True)
+            (src_root / "exiftool").write_text("#!/usr/bin/env perl\n", encoding="utf-8")
+            (src_root / "lib" / "Image" / "ExifTool.pm").write_text("package Image::ExifTool;\n1;\n", encoding="utf-8")
+            with tarfile.open(tar_path, "w:gz") as tf:
+                tf.add(src_root, arcname="Image-ExifTool-13.00")
+
+            target_dir = td / "out_tools"
+            fake_proc = mock.Mock(returncode=127, stdout="", stderr="perl: not found")
+            with (
+                mock.patch.object(sys, "platform", "linux"),
+                mock.patch("src.exiftool_setup.os.chmod"),
+                mock.patch("src.exiftool_setup.subprocess.run", return_value=fake_proc),
+            ):
+                installed = install_exiftool(target_dir=target_dir, zip_path=str(tar_path), lang="en")
+            self.assertIsNone(installed)
+
     def test_windows_subprocess_uses_create_no_window(self):
         with tempfile.TemporaryDirectory() as tmp:
             img = Path(tmp) / "a.jpg"
@@ -816,6 +869,25 @@ class TestGuiHelpers(unittest.TestCase):
         with mock.patch("builtins.__import__", side_effect=fake_import):
             with self.assertRaises(ImportError):
                 launch_qt_gui()
+
+    def test_install_worker_emits_empty_on_exception(self):
+        from src.gui_qt import run_install_exiftool_task
+
+        logs: list[str] = []
+        done_vals: list[str] = []
+
+        def boom_install(**_kwargs):
+            raise PermissionError("read-only tools directory")
+
+        run_install_exiftool_task(
+            install_fn=boom_install,
+            target_dir=Path("tools"),
+            lang="en",
+            on_log=logs.append,
+            on_done=done_vals.append,
+        )
+        self.assertEqual(done_vals, [""])
+        self.assertTrue(any("read-only" in msg for msg in logs))
 
     def test_qt_main_window_offscreen(self):
         try:

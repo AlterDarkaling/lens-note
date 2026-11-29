@@ -88,6 +88,27 @@ def format_gui_summary(health: dict[str, Any], out_path: Path, lang: str) -> str
     return t(lang, "gui_summary_tpl", total, deduped, rated, pct, elapsed, str(out_path))
 
 
+def run_install_exiftool_task(
+    install_fn: Callable[..., Optional[str]],
+    target_dir: Path,
+    lang: str,
+    on_log: Callable[[str], None],
+    on_done: Callable[[str], None],
+) -> None:
+    """Run ExifTool installer safely on a worker thread, guaranteeing on_done notification."""
+    resolved = ""
+    try:
+        resolved = install_fn(target_dir=target_dir, lang=lang, progress_callback=on_log) or ""
+    except Exception as exc:
+        try:
+            on_log(str(exc))
+        except Exception:
+            pass
+        resolved = ""
+    finally:
+        on_done(resolved)
+
+
 def open_path_in_os(target: Path) -> None:
     """Open a file or directory using the platform default application."""
     resolved = Path(target).resolve()
@@ -642,17 +663,19 @@ if _HAS_PYSIDE6:
                 return
             self._set_busy(True)
             self.progress_bar.setRange(0, 0)
-            self.status_label.setText(t(self.lang, "gui_installing_et"))
+            lang_snapshot = self.lang
+            self.status_label.setText(t(lang_snapshot, "gui_installing_et"))
             self.summary_box.clear()
             target_dir = get_user_tools_dir(self.project_root)
 
             def _worker() -> None:
-                res = install_exiftool(
+                run_install_exiftool_task(
+                    install_fn=install_exiftool,
                     target_dir=target_dir,
-                    lang=self.lang,
-                    progress_callback=self._bridge.install_log.emit,
+                    lang=lang_snapshot,
+                    on_log=self._bridge.install_log.emit,
+                    on_done=self._bridge.install_done.emit,
                 )
-                self._bridge.install_done.emit(res or "")
 
             threading.Thread(target=_worker, daemon=True).start()
 
@@ -667,6 +690,7 @@ if _HAS_PYSIDE6:
             if resolved:
                 self.status_label.setText(t(self.lang, "gui_status_idle"))
             else:
+                self.status_label.setText(t(self.lang, "gui_et_missing"))
                 QtWidgets.QMessageBox.warning(
                     self,
                     t(self.lang, "gui_err_title"),

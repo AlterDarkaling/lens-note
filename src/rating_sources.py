@@ -350,7 +350,10 @@ def read_capture_one_ratings(
     try:
         cols = {str(r[1]).upper() for r in con.execute("PRAGMA table_info(ZPATHLOCATION)")}
         if "ZMACROOT" in cols and "ZWINROOT" in cols:
-            root_expr = "COALESCE(NULLIF(p.ZMACROOT, ''), p.ZWINROOT, '')"
+            if sys.platform == "win32":
+                root_expr = "COALESCE(NULLIF(p.ZWINROOT, ''), p.ZMACROOT, '')"
+            else:
+                root_expr = "COALESCE(NULLIF(p.ZMACROOT, ''), p.ZWINROOT, '')"
         elif "ZMACROOT" in cols:
             root_expr = "COALESCE(p.ZMACROOT, '')"
         elif "ZWINROOT" in cols:

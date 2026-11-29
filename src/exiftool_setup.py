@@ -224,7 +224,10 @@ def install_exiftool(
                 timeout=15,
                 **_subprocess_run_kwargs(),
             )
-            ver_out = proc.stdout.strip() if proc.returncode == 0 else "ok"
+            if proc.returncode != 0:
+                detail = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()
+                raise RuntimeError(f"exiftool -ver failed: {detail}")
+            ver_out = proc.stdout.strip() or "ok"
             _emit(t(lang, "et_inst_ok", ver_out, str(target_exe)))
             return str(target_exe.resolve())
         except Exception as exc:
