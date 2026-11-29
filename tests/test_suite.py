@@ -33,6 +33,13 @@ from src.app_paths import (
 from src.exif_scanner import _apply_burst_folding, _run_exiftool_batch, scan_libraries
 from src.exiftool_setup import install_exiftool, resolve_exiftool
 from src.gear_normalizer import GearNormalizer
+from src.gui_qt import (
+    find_latest_report,
+    format_gui_summary,
+    launch_qt_gui,
+    merge_dropped_folders,
+    parse_exclude_text,
+)
 from src.rating_sources import (
     _norm_dir_key,
     discover_pixcake_dbs,
@@ -729,6 +736,111 @@ class TestCrossPlatformExifToolAndProgress(unittest.TestCase):
             ex_ev = [e for e in events if e["stage"] == "exif_progress"][-1]
             self.assertEqual(ex_ev["done"], 2)
             self.assertEqual(ex_ev["total"], 2)
+
+
+class TestGuiHelpers(unittest.TestCase):
+    def test_merge_dropped_folders_dedups_and_ignores_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            d1 = td / "2025"
+            d2 = td / "2026"
+            f1 = td / "note.txt"
+            missing = td / "does_not_exist"
+            d1.mkdir()
+            d2.mkdir()
+            f1.write_text("hi", encoding="utf-8")
+
+            existing = [str(d1.resolve())]
+            merged, added, skipped = merge_dropped_folders(
+                existing,
+                [str(d1), str(d2), str(f1), str(missing), str(d2)],
+            )
+            self.assertEqual(added, 1)
+            self.assertEqual(skipped, 4)
+            self.assertEqual(merged, [str(d1.resolve()), str(d2.resolve())])
+
+    def test_parse_exclude_text_and_latest_report(self):
+        self.assertEqual(parse_exclude_text("backups, clip，Cache , "), ["backups", "clip", "Cache"])
+        self.assertEqual(parse_exclude_text(""), [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            out_dir = td / "output"
+            out_dir.mkdir()
+            r25 = td / "2025"
+            r26 = td / "2026"
+            r25.mkdir()
+            r26.mkdir()
+
+            other = out_dir / "old_lens-note.html"
+            exact = out_dir / "2025_2026_lens-note.html"
+            other.write_text("<html>old</html>", encoding="utf-8")
+            exact.write_text("<html>exact</html>", encoding="utf-8")
+            os.utime(exact, (1000, 1000))
+            os.utime(other, (2000, 2000))
+
+            self.assertEqual(find_latest_report(out_dir, [r25, r26]), exact)
+            exact.unlink()
+            self.assertEqual(find_latest_report(out_dir, [r25, r26]), other)
+
+    def test_format_gui_summary_zh_and_en(self):
+        health = {
+            "logical_photos": 120,
+            "deduped_pairs": 45,
+            "rated_photos": 30,
+            "elapsed_sec": 1.25,
+        }
+        out_p = Path("output/2026_lens-note.html")
+        zh_text = format_gui_summary(health, out_p, "zh")
+        en_text = format_gui_summary(health, out_p, "en")
+        self.assertIn("120", zh_text)
+        self.assertIn("45", zh_text)
+        self.assertIn("25.0%", zh_text)
+        self.assertIn("2026_lens-note.html", zh_text)
+        self.assertIn("120", en_text)
+        self.assertIn("25.0%", en_text)
+        self.assertIn("2026_lens-note.html", en_text)
+
+    def test_gui_import_guard_when_pyside6_missing(self):
+        import builtins
+
+        real_import = builtins.__import__
+
+        def fake_import(name, globals=None, locals=None, fromlist=(), level=0):
+            if name == "PySide6" or name.startswith("PySide6."):
+                raise ImportError("PySide6 not installed")
+            return real_import(name, globals, locals, fromlist, level)
+
+        with mock.patch("builtins.__import__", side_effect=fake_import):
+            with self.assertRaises(ImportError):
+                launch_qt_gui()
+
+    def test_qt_main_window_offscreen(self):
+        try:
+            import PySide6  # noqa: F401
+        except ImportError:
+            self.skipTest("PySide6 not installed in test environment")
+
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            p1 = td / "2026"
+            p1.mkdir()
+            from PySide6.QtWidgets import QApplication
+            from src.gui_qt import LensNoteMainWindow
+
+            app = QApplication.instance() or QApplication([])
+            win = LensNoteMainWindow(
+                initial_roots=[str(p1)],
+                project_root=td,
+                config_loader=lambda: {"PhotoRoots": [], "ExcludeFolders": ["tmp"], "Lang": "zh"},
+                config_saver=lambda *_: None,
+            )
+            self.assertEqual(win.photo_roots, [str(p1.resolve())])
+            win.toggle_language()
+            self.assertEqual(win.lang, "en")
+            win.close()
+            app.processEvents()
 
 
 if __name__ == "__main__":
