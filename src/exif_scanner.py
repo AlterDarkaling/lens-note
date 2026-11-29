@@ -12,8 +12,9 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
+from .exiftool_setup import _subprocess_run_kwargs
 from .gear_normalizer import GearNormalizer
 from .i18n import t
 from .rating_sources import collect_all_software_ratings, merge_rating_pair
@@ -322,7 +323,14 @@ def _run_exiftool_batch(exiftool_path: str, file_paths: list[str]) -> list[Optio
             "-@",
             str(arg_path),
         ]
-        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            **_subprocess_run_kwargs(),
+        )
         if proc.returncode not in (0, 1) or not proc.stdout.strip():
             return [None] * len(file_paths)
         parsed = json.loads(proc.stdout)
@@ -508,8 +516,17 @@ def scan_libraries(
     lang: str = "zh",
     pixcake_db_root: Optional[str] = None,
     pixpretty_db_root: Optional[str] = None,
+    progress_callback: Optional[Callable[[dict[str, Any]], None]] = None,
 ) -> dict[str, Any]:
     """Scan all photo_roots read-only, deduplicate RAW+JPG+XMP, merge ratings, and fold bursts."""
+
+    def _notify(payload: dict[str, Any]) -> None:
+        if progress_callback:
+            try:
+                progress_callback(payload)
+            except Exception:
+                pass
+
     t0 = time.perf_counter()
     resolved_roots: list[Path] = []
     seen_roots: set[str] = set()
@@ -529,6 +546,7 @@ def scan_libraries(
 
     print(t(lang, "scan_start"))
     print(t(lang, "scan_roots", " | ".join(str(r) for r in resolved_roots)))
+    _notify({"stage": "walk_start"})
 
     # 1. Walk directories & isolate interference
     scanned_files: list[dict[str, Any]] = []
@@ -585,6 +603,16 @@ def scan_libraries(
             skipped_videos,
         )
     )
+    _notify(
+        {
+            "stage": "walk_done",
+            "total_files": rendered_count + raw_count + xmp_count,
+            "rendered": rendered_count,
+            "raw": raw_count,
+            "xmp": xmp_count,
+            "skipped_videos": skipped_videos,
+        }
+    )
 
     # 2. Load incremental cache
     cache_entries: dict[str, dict[str, Any]] = {}
@@ -611,6 +639,7 @@ def scan_libraries(
             to_scan_idx.append(idx)
 
     print(t(lang, "scan_cache_hit", cache_hits, len(to_scan_idx)))
+    _notify({"stage": "cache_hit", "hits": cache_hits, "to_scan": len(to_scan_idx)})
 
     # 3. Scan new/changed files via parallel ExifTool batches
     total_new = len(to_scan_idx)
@@ -632,6 +661,7 @@ def scan_libraries(
                 b_idx, results = _worker(batch_indices)
                 done_count += len(b_idx)
                 print(t(lang, "scan_exif_batch", done_count, total_new))
+                _notify({"stage": "exif_progress", "done": done_count, "total": total_new})
                 for idx, meta in zip(b_idx, results):
                     if meta is not None:
                         file_metas[idx] = meta
@@ -645,6 +675,7 @@ def scan_libraries(
                     with lock:
                         done_count += len(b_idx)
                         print(t(lang, "scan_exif_batch", done_count, total_new))
+                        _notify({"stage": "exif_progress", "done": done_count, "total": total_new})
                     for idx, meta in zip(b_idx, results):
                         if meta is not None:
                             file_metas[idx] = meta
@@ -676,6 +707,7 @@ def scan_libraries(
     db_warnings: list[str] = []
     if use_db:
         print(t(lang, "scan_db_start"))
+        _notify({"stage": "db_start"})
         db_ratings, db_labels, lock_warnings, db_warnings = collect_all_software_ratings(
             resolved_roots,
             explicit_catalog=explicit_catalog,
@@ -840,6 +872,7 @@ def scan_libraries(
     elapsed = time.perf_counter() - t0
     pct = (rated_count / len(photos) * 100.0) if photos else 0.0
     print(t(lang, "build_summary", len(photos), deduped_pairs, rated_count, pct, elapsed))
+    _notify({"stage": "done", "logical_photos": len(photos), "elapsed_sec": round(elapsed, 2)})
 
     return {
         "photos": photos,

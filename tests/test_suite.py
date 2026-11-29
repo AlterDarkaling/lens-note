@@ -6,8 +6,10 @@ import os
 import re
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -28,8 +30,8 @@ from src.app_paths import (
     get_user_tools_dir,
     is_frozen,
 )
-from src.exif_scanner import _apply_burst_folding, scan_libraries
-from src.exiftool_setup import resolve_exiftool
+from src.exif_scanner import _apply_burst_folding, _run_exiftool_batch, scan_libraries
+from src.exiftool_setup import install_exiftool, resolve_exiftool
 from src.gear_normalizer import GearNormalizer
 from src.rating_sources import (
     read_capture_one_ratings,
@@ -510,6 +512,146 @@ class TestAppPaths(unittest.TestCase):
                 mock.patch("pathlib.Path.home", return_value=home),
             ):
                 self.assertEqual(get_app_data_dir(), (xdg_data / "lens-note").resolve())
+
+
+class TestCrossPlatformExifToolAndProgress(unittest.TestCase):
+    def test_resolve_exiftool_checks_frozen_resources_and_homebrew(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            exe_dir = td / "LensNote.app" / "Contents" / "MacOS"
+            res_tools = td / "LensNote.app" / "Contents" / "Resources" / "tools"
+            exe_dir.mkdir(parents=True)
+            res_tools.mkdir(parents=True)
+            bundled_et = res_tools / "exiftool"
+            bundled_et.write_text("#!/usr/bin/env perl\n", encoding="utf-8")
+
+            with (
+                mock.patch.object(sys, "frozen", True, create=True),
+                mock.patch.object(sys, "_MEIPASS", str(td / "bundle"), create=True),
+                mock.patch.object(sys, "executable", str(exe_dir / "LensNote")),
+                mock.patch.object(sys, "platform", "darwin"),
+            ):
+                resolved = resolve_exiftool(project_root=td / "empty_proj")
+                self.assertEqual(resolved, str(bundled_et.resolve()))
+
+            # Also verify Homebrew fallback path when no local/bundled ExifTool exists
+            with (
+                mock.patch.object(sys, "frozen", False, create=True),
+                mock.patch.object(sys, "platform", "darwin"),
+                mock.patch("src.exiftool_setup.shutil.which", return_value=None),
+                mock.patch("src.exiftool_setup.SIBLING_TOOLKIT_EXIFTOOL", td / "nonexistent"),
+                mock.patch("pathlib.Path.home", return_value=td / "nohome"),
+            ):
+                orig_is_file = Path.is_file
+
+                def fake_is_file(self_p: Path) -> bool:
+                    if str(self_p).replace("\\", "/") == "/opt/homebrew/bin/exiftool":
+                        return True
+                    return orig_is_file(self_p)
+
+                with mock.patch("pathlib.Path.is_file", fake_is_file):
+                    hb = resolve_exiftool(project_root=td / "empty_proj")
+                    self.assertIsNotNone(hb)
+                    self.assertIn("homebrew", hb.replace("\\", "/"))
+
+    def test_install_exiftool_posix_targz_archive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            tar_path = td / "Image-ExifTool-13.00.tar.gz"
+            src_root = td / "src_tar" / "Image-ExifTool-13.00"
+            (src_root / "lib" / "Image").mkdir(parents=True)
+            (src_root / "exiftool").write_text("#!/usr/bin/env perl\nprint '13.00';\n", encoding="utf-8")
+            (src_root / "lib" / "Image" / "ExifTool.pm").write_text("package Image::ExifTool;\n1;\n", encoding="utf-8")
+            with tarfile.open(tar_path, "w:gz") as tf:
+                tf.add(src_root, arcname="Image-ExifTool-13.00")
+
+            target_dir = td / "out_tools"
+            logs: list[str] = []
+            fake_proc = mock.Mock(returncode=0, stdout="13.00\n", stderr="")
+            with (
+                mock.patch.object(sys, "platform", "darwin"),
+                mock.patch("src.exiftool_setup.os.chmod") as m_chmod,
+                mock.patch("src.exiftool_setup.subprocess.run", return_value=fake_proc),
+            ):
+                installed = install_exiftool(
+                    target_dir=target_dir,
+                    zip_path=str(tar_path),
+                    lang="en",
+                    progress_callback=logs.append,
+                )
+
+            self.assertEqual(installed, str((target_dir / "exiftool").resolve()))
+            self.assertTrue((target_dir / "exiftool").is_file())
+            self.assertTrue((target_dir / "lib" / "Image" / "ExifTool.pm").is_file())
+            m_chmod.assert_any_call(target_dir / "exiftool", 0o755)
+            self.assertTrue(any("13.00" in msg for msg in logs))
+
+    def test_windows_subprocess_uses_create_no_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            img = Path(tmp) / "a.jpg"
+            img.write_bytes(b"jpg")
+            fake_proc = mock.Mock(returncode=0, stdout="[]")
+            with (
+                mock.patch.object(sys, "platform", "win32"),
+                mock.patch("src.exif_scanner.subprocess.CREATE_NO_WINDOW", 0x08000000, create=True),
+                mock.patch("src.exif_scanner.subprocess.run", return_value=fake_proc) as m_run,
+            ):
+                _run_exiftool_batch("exiftool.exe", [str(img)])
+            self.assertEqual(m_run.call_count, 1)
+            self.assertEqual(m_run.call_args.kwargs.get("creationflags"), 0x08000000)
+
+    def test_scan_libraries_emits_progress_callbacks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            root = td / "2026"
+            (root / "Trip").mkdir(parents=True)
+            (root / "Trip" / "IMG_0001.JPG").write_bytes(b"jpg")
+            (root / "Trip" / "IMG_0002.JPG").write_bytes(b"jpg")
+
+            def fake_batch(_et, paths):
+                return [
+                    {
+                        "ft": "JPEG",
+                        "mk": "Sony",
+                        "md": "ILCE-6700",
+                        "lm": "FE 35mm F1.8",
+                        "fl": 35.0,
+                        "fl35": 52.0,
+                        "dt": "2026-06-01",
+                        "hr": 10,
+                        "ts": 1780279200.0 + i,
+                        "sub": 0,
+                        "dm": "single",
+                        "sq": 0,
+                        "bu": "",
+                        "rt": 4 if i == 0 else 0,
+                        "pk": 0,
+                    }
+                    for i, _ in enumerate(paths)
+                ]
+
+            events: list[dict] = []
+            norm = GearNormalizer(PROJECT_ROOT / "gear_aliases.json")
+            with mock.patch("src.exif_scanner._run_exiftool_batch", side_effect=fake_batch):
+                scan_libraries(
+                    photo_roots=[root],
+                    exiftool_path="exiftool",
+                    normalizer=norm,
+                    use_cache=False,
+                    use_db=False,
+                    lang="en",
+                    progress_callback=events.append,
+                )
+
+            stages = [e["stage"] for e in events]
+            self.assertIn("walk_start", stages)
+            self.assertIn("walk_done", stages)
+            self.assertIn("cache_hit", stages)
+            self.assertIn("exif_progress", stages)
+            self.assertEqual(stages[-1], "done")
+            ex_ev = [e for e in events if e["stage"] == "exif_progress"][-1]
+            self.assertEqual(ex_ev["done"], 2)
+            self.assertEqual(ex_ev["total"], 2)
 
 
 if __name__ == "__main__":
