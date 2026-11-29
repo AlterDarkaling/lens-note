@@ -16,6 +16,18 @@ from unittest import mock
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
+from src.app_paths import (
+    get_aliases_path,
+    get_app_data_dir,
+    get_cache_path,
+    get_config_path,
+    get_output_dir,
+    get_resource_dir,
+    get_template_path,
+    get_tools_search_dirs,
+    get_user_tools_dir,
+    is_frozen,
+)
 from src.exif_scanner import _apply_burst_folding, scan_libraries
 from src.exiftool_setup import resolve_exiftool
 from src.gear_normalizer import GearNormalizer
@@ -421,6 +433,83 @@ class TestScannerAndReport(unittest.TestCase):
             payload = build_report_payload(ds)
             self.assertEqual(len(payload["rows"]), 2)
             self.assertEqual(len(payload["rows"][0]), 14)
+
+
+class TestAppPaths(unittest.TestCase):
+    def test_source_mode_uses_project_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with mock.patch.object(sys, "frozen", False, create=True):
+                self.assertFalse(is_frozen())
+                self.assertEqual(get_resource_dir(root), root.resolve())
+                self.assertEqual(get_app_data_dir(root), root.resolve())
+                self.assertEqual(get_output_dir(root), (root / "output").resolve())
+                self.assertEqual(get_config_path(root), (root / "config.local.json").resolve())
+                self.assertEqual(get_cache_path(root), (root / "cache" / "exif_cache.json").resolve())
+                self.assertEqual(get_aliases_path(root), (root / "gear_aliases.json").resolve())
+                self.assertEqual(get_template_path(root), (root / "templates" / "report_template.html").resolve())
+                self.assertEqual(get_user_tools_dir(root), (root / "tools").resolve())
+
+    def test_frozen_mode_separates_bundle_from_writable_user_dirs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            bundle = td / "bundle"
+            exe_dir = td / "LensNote.app" / "Contents" / "MacOS"
+            res_tools = td / "LensNote.app" / "Contents" / "Resources" / "tools"
+            home = td / "home"
+            (home / "Documents").mkdir(parents=True)
+            exe_dir.mkdir(parents=True)
+            res_tools.mkdir(parents=True)
+
+            with (
+                mock.patch.object(sys, "frozen", True, create=True),
+                mock.patch.object(sys, "_MEIPASS", str(bundle), create=True),
+                mock.patch.object(sys, "executable", str(exe_dir / "LensNote")),
+                mock.patch.object(sys, "platform", "darwin"),
+                mock.patch("pathlib.Path.home", return_value=home),
+            ):
+                self.assertTrue(is_frozen())
+                self.assertEqual(get_resource_dir(), bundle.resolve())
+                self.assertEqual(
+                    get_app_data_dir(),
+                    (home / "Library" / "Application Support" / "lens-note").resolve(),
+                )
+                self.assertEqual(get_output_dir(), (home / "Documents" / "lens-note").resolve())
+                tools_dirs = get_tools_search_dirs()
+                self.assertIn(res_tools.resolve(), tools_dirs)
+                self.assertIn((bundle / "tools").resolve(), tools_dirs)
+
+    def test_frozen_windows_and_linux_user_data_dirs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            local_app = td / "LocalAppData"
+            xdg_data = td / "xdg_data"
+            home = td / "home"
+            (home / "Documents").mkdir(parents=True)
+            exe_path = td / "dist" / "LensNote.exe"
+            exe_path.parent.mkdir(parents=True)
+
+            with (
+                mock.patch.object(sys, "frozen", True, create=True),
+                mock.patch.object(sys, "_MEIPASS", str(td / "_internal"), create=True),
+                mock.patch.object(sys, "executable", str(exe_path)),
+                mock.patch.object(sys, "platform", "win32"),
+                mock.patch.dict(os.environ, {"LOCALAPPDATA": str(local_app)}),
+                mock.patch("pathlib.Path.home", return_value=home),
+            ):
+                self.assertEqual(get_app_data_dir(), (local_app / "lens-note").resolve())
+                self.assertEqual(get_user_tools_dir(), (local_app / "lens-note" / "tools").resolve())
+                self.assertEqual(get_output_dir(), (home / "Documents" / "lens-note").resolve())
+
+            with (
+                mock.patch.object(sys, "frozen", True, create=True),
+                mock.patch.object(sys, "_MEIPASS", str(td / "_internal"), create=True),
+                mock.patch.object(sys, "executable", str(td / "dist" / "LensNote")),
+                mock.patch.object(sys, "platform", "linux"),
+                mock.patch.dict(os.environ, {"XDG_DATA_HOME": str(xdg_data)}),
+                mock.patch("pathlib.Path.home", return_value=home),
+            ):
+                self.assertEqual(get_app_data_dir(), (xdg_data / "lens-note").resolve())
 
 
 if __name__ == "__main__":
