@@ -54,11 +54,14 @@ def load_local_config() -> dict:
 def save_local_config(photo_roots: list[str], exclude_folders: list[str], lang: str) -> None:
     cfg_path = get_config_path(PROJECT_ROOT)
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    existing = load_local_config()
     payload = {
         "PhotoRoots": photo_roots,
         "ExcludeFolders": exclude_folders,
         "Lang": lang,
     }
+    if existing.get("Theme"):
+        payload["Theme"] = existing["Theme"]
     cfg_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
 

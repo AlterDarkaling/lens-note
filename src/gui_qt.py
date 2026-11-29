@@ -1,8 +1,10 @@
-"""Minimalist cross-platform PySide6 darkroom desktop GUI for lens-note."""
+"""Minimalist cross-platform PySide6 desktop GUI for lens-note with multi-theme & auto light/dark switching."""
 
 from __future__ import annotations
 
+import inspect
 import json
+import math
 import os
 import re
 import subprocess
@@ -26,6 +28,547 @@ from .gear_normalizer import GearNormalizer
 from .i18n import detect_default_lang, t
 from .report_builder import build_html_report, make_output_filename
 from .version import APP_VERSION
+
+THEME_ORDER: tuple[str, ...] = (
+    "auto",
+    "bw_light",
+    "bw_dark",
+    "slate_blue",
+    "daylight_blue",
+    "amber_dark",
+)
+
+THEMES: dict[str, dict[str, Any]] = {
+    "bw_light": {
+        "key": "bw_light",
+        "is_dark": False,
+        "bg": "#F6F6F7",
+        "card": "#FFFFFF",
+        "card_border": "#E3E5E9",
+        "surface_alt": "#F2F3F6",
+        "row_bg": "#F9F9FB",
+        "row_hover": "#F0F2F5",
+        "row_border": "#E5E7EC",
+        "drop_border": "#C6C9D2",
+        "drop_active_bg": "#ECEEF3",
+        "text": "#111214",
+        "text_soft": "#3A3D45",
+        "muted": "#6F7480",
+        "accent": "#141416",
+        "accent_hover": "#2B2D33",
+        "accent_text": "#FFFFFF",
+        "accent_disabled_bg": "#CFD2DA",
+        "accent_disabled_text": "#FFFFFF",
+        "pill_bg": "#EFF0F4",
+        "pill_border": "#DCDFE6",
+        "btn_bg": "#F4F5F7",
+        "btn_border": "#DCDEE5",
+        "btn_hover": "#E8EAEF",
+        "ready_bg": "#EAF7EF",
+        "ready_border": "#B8E3C8",
+        "ready_text": "#167940",
+        "warn_bg": "#FDF0EE",
+        "warn_border": "#F5C2BA",
+        "warn_text": "#C93B2B",
+        "danger_hover_bg": "#FDECEC",
+        "danger_text": "#D93829",
+        "switch_off_bg": "#D5D8E0",
+        "switch_off_border": "#C2C6D0",
+        "switch_off_thumb": "#FFFFFF",
+        "switch_on_thumb": "#FFFFFF",
+        "scroll_handle": "#D0D3DC",
+        "logo_ring_fill": "#FFFFFF",
+        "logo_ring_inner": "#141416",
+    },
+    "bw_dark": {
+        "key": "bw_dark",
+        "is_dark": True,
+        "bg": "#0B0B0D",
+        "card": "#141417",
+        "card_border": "#24242A",
+        "surface_alt": "#0F0F12",
+        "row_bg": "#1A1A1F",
+        "row_hover": "#222229",
+        "row_border": "#2B2B33",
+        "drop_border": "#34343D",
+        "drop_active_bg": "#1D1D24",
+        "text": "#F5F5F7",
+        "text_soft": "#D2D2D8",
+        "muted": "#8C8C96",
+        "accent": "#F5F5F7",
+        "accent_hover": "#FFFFFF",
+        "accent_text": "#0B0B0D",
+        "accent_disabled_bg": "#3A3A42",
+        "accent_disabled_text": "#7B7B85",
+        "pill_bg": "#1D1D22",
+        "pill_border": "#303038",
+        "btn_bg": "#1D1D22",
+        "btn_border": "#31313A",
+        "btn_hover": "#28282F",
+        "ready_bg": "#12231A",
+        "ready_border": "#214632",
+        "ready_text": "#52C984",
+        "warn_bg": "#2B1615",
+        "warn_border": "#5E2B28",
+        "warn_text": "#F27A6E",
+        "danger_hover_bg": "#341B19",
+        "danger_text": "#F27A6E",
+        "switch_off_bg": "#27272E",
+        "switch_off_border": "#3A3A44",
+        "switch_off_thumb": "#8E8E98",
+        "switch_on_thumb": "#0B0B0D",
+        "scroll_handle": "#34343D",
+        "logo_ring_fill": "#141417",
+        "logo_ring_inner": "#F5F5F7",
+    },
+    "slate_blue": {
+        "key": "slate_blue",
+        "is_dark": True,
+        "bg": "#0E131A",
+        "card": "#151C26",
+        "card_border": "#243042",
+        "surface_alt": "#111720",
+        "row_bg": "#192230",
+        "row_hover": "#202B3D",
+        "row_border": "#2A384D",
+        "drop_border": "#32435C",
+        "drop_active_bg": "#192538",
+        "text": "#EDF2F9",
+        "text_soft": "#C4D0E0",
+        "muted": "#7D8FA8",
+        "accent": "#4C8DFF",
+        "accent_hover": "#69A1FF",
+        "accent_text": "#FFFFFF",
+        "accent_disabled_bg": "#263B5E",
+        "accent_disabled_text": "#7D95BD",
+        "pill_bg": "#1B2432",
+        "pill_border": "#2C3B52",
+        "btn_bg": "#1B2432",
+        "btn_border": "#2E3E56",
+        "btn_hover": "#253144",
+        "ready_bg": "#11251E",
+        "ready_border": "#1F4A39",
+        "ready_text": "#4CD08E",
+        "warn_bg": "#2B181A",
+        "warn_border": "#612F33",
+        "warn_text": "#F28086",
+        "danger_hover_bg": "#381E21",
+        "danger_text": "#F28086",
+        "switch_off_bg": "#243042",
+        "switch_off_border": "#35455E",
+        "switch_off_thumb": "#8FA1B9",
+        "switch_on_thumb": "#FFFFFF",
+        "scroll_handle": "#314056",
+        "logo_ring_fill": "#151C26",
+        "logo_ring_inner": "#4C8DFF",
+    },
+    "daylight_blue": {
+        "key": "daylight_blue",
+        "is_dark": False,
+        "bg": "#F2F5FA",
+        "card": "#FFFFFF",
+        "card_border": "#DCE3EE",
+        "surface_alt": "#F7F9FC",
+        "row_bg": "#F8FAFD",
+        "row_hover": "#EDF3FC",
+        "row_border": "#E0E7F2",
+        "drop_border": "#C0CEE0",
+        "drop_active_bg": "#E9F1FD",
+        "text": "#131B26",
+        "text_soft": "#344256",
+        "muted": "#66768D",
+        "accent": "#2563EB",
+        "accent_hover": "#3B76F6",
+        "accent_text": "#FFFFFF",
+        "accent_disabled_bg": "#B8CDF7",
+        "accent_disabled_text": "#FFFFFF",
+        "pill_bg": "#EDF3FB",
+        "pill_border": "#D4E0F0",
+        "btn_bg": "#F4F7FC",
+        "btn_border": "#D7E1EE",
+        "btn_hover": "#E8EFF9",
+        "ready_bg": "#EAF8F0",
+        "ready_border": "#BCE5CD",
+        "ready_text": "#157F47",
+        "warn_bg": "#FEF0EE",
+        "warn_border": "#F6C5BF",
+        "warn_text": "#C9372C",
+        "danger_hover_bg": "#FDEBEB",
+        "danger_text": "#D93829",
+        "switch_off_bg": "#CFD8E6",
+        "switch_off_border": "#BAC6D8",
+        "switch_off_thumb": "#FFFFFF",
+        "switch_on_thumb": "#FFFFFF",
+        "scroll_handle": "#C7D2E2",
+        "logo_ring_fill": "#FFFFFF",
+        "logo_ring_inner": "#2563EB",
+    },
+    "amber_dark": {
+        "key": "amber_dark",
+        "is_dark": True,
+        "bg": "#101012",
+        "card": "#17171A",
+        "card_border": "#29292F",
+        "surface_alt": "#131316",
+        "row_bg": "#1C1C21",
+        "row_hover": "#24242A",
+        "row_border": "#2E2E35",
+        "drop_border": "#3A3730",
+        "drop_active_bg": "#211C14",
+        "text": "#F3EFE9",
+        "text_soft": "#CFC9C0",
+        "muted": "#8E8981",
+        "accent": "#D4A359",
+        "accent_hover": "#E2B56E",
+        "accent_text": "#12100E",
+        "accent_disabled_bg": "#473B28",
+        "accent_disabled_text": "#857A6B",
+        "pill_bg": "#1F1D19",
+        "pill_border": "#383229",
+        "btn_bg": "#1F1E22",
+        "btn_border": "#333138",
+        "btn_hover": "#2A282D",
+        "ready_bg": "#14241B",
+        "ready_border": "#254533",
+        "ready_text": "#58C688",
+        "warn_bg": "#2B1917",
+        "warn_border": "#66362E",
+        "warn_text": "#EE846C",
+        "danger_hover_bg": "#36201D",
+        "danger_text": "#EE846C",
+        "switch_off_bg": "#2A292E",
+        "switch_off_border": "#3D3B42",
+        "switch_off_thumb": "#9A958E",
+        "switch_on_thumb": "#12100E",
+        "scroll_handle": "#37353C",
+        "logo_ring_fill": "#17171A",
+        "logo_ring_inner": "#D4A359",
+    },
+}
+
+
+def detect_system_is_dark() -> bool:
+    """Detect whether the current OS prefers Dark mode (Qt StyleHints + OS fallback)."""
+    if QtWidgets is not None:
+        try:
+            app = QtWidgets.QApplication.instance()
+            if app is not None and hasattr(app, "styleHints"):
+                hints = app.styleHints()
+                if hasattr(hints, "colorScheme"):
+                    scheme = hints.colorScheme()
+                    if scheme == QtCore.Qt.ColorScheme.Dark:
+                        return True
+                    if scheme == QtCore.Qt.ColorScheme.Light:
+                        return False
+        except Exception:
+            pass
+
+    if sys.platform == "win32":
+        try:
+            import winreg
+
+            key_path = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path) as k:
+                val, _ = winreg.QueryValueEx(k, "AppsUseLightTheme")
+                return int(val) == 0
+        except Exception:
+            return False
+
+    if sys.platform == "darwin":
+        try:
+            proc = subprocess.run(
+                ["defaults", "read", "-g", "AppleInterfaceStyle"],
+                capture_output=True,
+                text=True,
+                timeout=2,
+            )
+            return "dark" in (proc.stdout or "").lower()
+        except Exception:
+            return False
+
+    return False
+
+
+def resolve_theme_palette(theme_key: str, system_is_dark: Optional[bool] = None) -> dict[str, Any]:
+    """Resolve 'auto' or explicit theme key into a concrete color palette dict."""
+    key = (theme_key or "auto").strip()
+    if key not in THEMES:
+        is_dark = detect_system_is_dark() if system_is_dark is None else bool(system_is_dark)
+        return THEMES["bw_dark" if is_dark else "bw_light"]
+    return THEMES[key]
+
+
+def build_theme_qss(p: dict[str, Any]) -> str:
+    """Build complete Qt stylesheet from a concrete theme palette dictionary."""
+    return f"""
+QMainWindow {{
+    background-color: {p['bg']};
+    color: {p['text']};
+}}
+QWidget {{
+    color: {p['text']};
+    font-size: 13px;
+}}
+QFrame#Card {{
+    background-color: {p['card']};
+    border: 1px solid {p['card_border']};
+    border-radius: 12px;
+}}
+QFrame#DropFrame {{
+    background-color: {p['surface_alt']};
+    border: 1.5px dashed {p['drop_border']};
+    border-radius: 10px;
+}}
+QFrame#DropFrame[dropActive="true"] {{
+    background-color: {p['drop_active_bg']};
+    border: 1.5px dashed {p['accent']};
+}}
+QFrame#FolderRow {{
+    background-color: {p['row_bg']};
+    border: 1px solid {p['row_border']};
+    border-radius: 8px;
+}}
+QFrame#FolderRow:hover {{
+    background-color: {p['row_hover']};
+    border-color: {p['drop_border']};
+}}
+QFrame#StatCard {{
+    background-color: {p['surface_alt']};
+    border: 1px solid {p['card_border']};
+    border-radius: 9px;
+}}
+QLabel#TitleLabel {{
+    font-size: 18px;
+    font-weight: 700;
+    color: {p['text']};
+}}
+QLabel#SubtitleLabel {{
+    font-size: 12px;
+    color: {p['muted']};
+}}
+QLabel#VersionPill {{
+    background-color: {p['pill_bg']};
+    border: 1px solid {p['pill_border']};
+    border-radius: 6px;
+    padding: 0px 8px;
+    font-size: 11px;
+    color: {p['text_soft']};
+    font-weight: 600;
+}}
+QLabel#StatusPillReady {{
+    background-color: {p['ready_bg']};
+    border: 1px solid {p['ready_border']};
+    border-radius: 13px;
+    padding: 0px 11px;
+    font-size: 11.5px;
+    color: {p['ready_text']};
+    font-weight: 600;
+}}
+QLabel#SectionLabel {{
+    font-size: 12px;
+    font-weight: 600;
+    color: {p['text_soft']};
+}}
+QLabel#MutedLabel {{
+    font-size: 11.5px;
+    color: {p['muted']};
+}}
+QLabel#HeroTitle {{
+    font-size: 14px;
+    font-weight: 600;
+    color: {p['text']};
+}}
+QLabel#FolderName {{
+    font-size: 13px;
+    font-weight: 600;
+    color: {p['text']};
+}}
+QLabel#FolderPath {{
+    font-size: 11.5px;
+    color: {p['muted']};
+}}
+QLabel#StatValue {{
+    font-size: 17px;
+    font-weight: 700;
+    color: {p['text']};
+}}
+QLabel#StatValueAccent {{
+    font-size: 17px;
+    font-weight: 700;
+    color: {p['accent']};
+}}
+QLabel#StatCaption {{
+    font-size: 11px;
+    color: {p['muted']};
+}}
+QScrollArea {{
+    background: transparent;
+    border: none;
+}}
+QScrollArea > QWidget > QWidget {{
+    background: transparent;
+}}
+QScrollBar:vertical {{
+    background: transparent;
+    width: 6px;
+    margin: 2px;
+}}
+QScrollBar::handle:vertical {{
+    background: {p['scroll_handle']};
+    border-radius: 3px;
+    min-height: 24px;
+}}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
+    height: 0px;
+}}
+QLineEdit {{
+    background-color: {p['surface_alt']};
+    border: 1px solid {p['card_border']};
+    border-radius: 8px;
+    padding: 7px 11px;
+    color: {p['text']};
+    selection-background-color: {p['accent']};
+    selection-color: {p['accent_text']};
+}}
+QLineEdit:focus {{
+    border-color: {p['accent']};
+}}
+QPlainTextEdit#SummaryBox {{
+    background-color: {p['surface_alt']};
+    border: 1px solid {p['card_border']};
+    border-radius: 8px;
+    padding: 6px 8px;
+    color: {p['text_soft']};
+    font-size: 11.5px;
+}}
+QPushButton {{
+    background-color: {p['btn_bg']};
+    border: 1px solid {p['btn_border']};
+    border-radius: 8px;
+    padding: 7px 14px;
+    color: {p['text']};
+    font-weight: 600;
+    font-size: 12.5px;
+}}
+QPushButton:hover {{
+    background-color: {p['btn_hover']};
+    border-color: {p['drop_border']};
+}}
+QPushButton:disabled {{
+    color: {p['muted']};
+    background-color: {p['surface_alt']};
+    border-color: {p['card_border']};
+}}
+QPushButton#PrimaryButton {{
+    background-color: {p['accent']};
+    border: 1px solid {p['accent']};
+    color: {p['accent_text']};
+    padding: 9px 20px;
+    font-size: 13px;
+    font-weight: 700;
+}}
+QPushButton#PrimaryButton:hover {{
+    background-color: {p['accent_hover']};
+    border-color: {p['accent_hover']};
+}}
+QPushButton#PrimaryButton:disabled {{
+    background-color: {p['accent_disabled_bg']};
+    border-color: {p['accent_disabled_bg']};
+    color: {p['accent_disabled_text']};
+}}
+QPushButton#GhostSmallBtn {{
+    background-color: {p['pill_bg']};
+    border: 1px solid {p['pill_border']};
+    border-radius: 7px;
+    padding: 4px 11px;
+    font-size: 12px;
+    color: {p['text']};
+}}
+QPushButton#GhostSmallBtn:hover {{
+    background-color: {p['btn_hover']};
+    border-color: {p['accent']};
+}}
+QPushButton#TextClearBtn {{
+    background-color: transparent;
+    border: none;
+    padding: 4px 8px;
+    font-size: 12px;
+    color: {p['muted']};
+}}
+QPushButton#TextClearBtn:hover {{
+    color: {p['danger_text']};
+}}
+QPushButton#RowRemoveBtn {{
+    background-color: transparent;
+    border: none;
+    border-radius: 6px;
+    padding: 0px;
+    min-width: 24px;
+    max-width: 24px;
+    min-height: 24px;
+    max-height: 24px;
+    font-size: 14px;
+    color: {p['muted']};
+}}
+QPushButton#RowRemoveBtn:hover {{
+    background-color: {p['danger_hover_bg']};
+    color: {p['danger_text']};
+}}
+QPushButton#WarnPillBtn {{
+    background-color: {p['warn_bg']};
+    border: 1px solid {p['warn_border']};
+    border-radius: 13px;
+    padding: 0px 12px;
+    font-size: 11.5px;
+    color: {p['warn_text']};
+}}
+QPushButton#HeaderPillBtn {{
+    background-color: {p['pill_bg']};
+    border: 1px solid {p['pill_border']};
+    border-radius: 13px;
+    padding: 0px 12px;
+    font-size: 11.5px;
+    color: {p['text_soft']};
+}}
+QPushButton#HeaderPillBtn:hover {{
+    border-color: {p['accent']};
+    color: {p['text']};
+}}
+QPushButton#HeaderPillBtn::menu-indicator {{
+    image: none;
+    width: 0px;
+}}
+QMenu {{
+    background-color: {p['card']};
+    border: 1px solid {p['card_border']};
+    border-radius: 8px;
+    padding: 4px;
+    color: {p['text']};
+}}
+QMenu::item {{
+    padding: 6px 14px 6px 10px;
+    border-radius: 5px;
+}}
+QMenu::item:selected {{
+    background-color: {p['row_hover']};
+    color: {p['text']};
+}}
+QMenu::separator {{
+    height: 1px;
+    background: {p['card_border']};
+    margin: 4px 8px;
+}}
+QProgressBar {{
+    background-color: {p['surface_alt']};
+    border: 1px solid {p['card_border']};
+    border-radius: 3px;
+    height: 6px;
+}}
+QProgressBar::chunk {{
+    background-color: {p['accent']};
+    border-radius: 3px;
+}}
+"""
 
 
 def merge_dropped_folders(existing: list[str], candidates: list[str]) -> tuple[list[str], int, int]:
@@ -140,6 +683,7 @@ def _default_config_saver(
     photo_roots: list[str],
     exclude_folders: list[str],
     lang: str,
+    theme: str = "auto",
 ) -> None:
     cfg_path = get_config_path(project_root)
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
@@ -147,11 +691,18 @@ def _default_config_saver(
         "PhotoRoots": photo_roots,
         "ExcludeFolders": exclude_folders,
         "Lang": lang,
+        "Theme": theme,
     }
     cfg_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def _apply_windows_dark_titlebar(win_id: int) -> None:
+def _hex_to_colorref_bgr(hex_color: str) -> int:
+    s = hex_color.lstrip("#")
+    r, g, b = int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16)
+    return (b << 16) | (g << 8) | r
+
+
+def _apply_windows_titlebar_theme(win_id: int, palette: dict[str, Any]) -> None:
     if sys.platform != "win32":
         return
     try:
@@ -165,270 +716,13 @@ def _apply_windows_dark_titlebar(win_id: int) -> None:
         if not ctypes.windll.user32.IsWindow(hwnd):
             return
         dwmapi = ctypes.windll.dwmapi
-        dark = ctypes.c_int(1)
-        for attr in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE
+        dark = ctypes.c_int(1 if palette.get("is_dark", True) else 0)
+        for attr in (20, 19):
             dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(dark), ctypes.sizeof(dark))
-        caption_color = ctypes.c_int(0x000D0E0F)  # COLORREF BGR for #0F0E0D
+        caption_color = ctypes.c_int(_hex_to_colorref_bgr(palette["bg"]))
         dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(caption_color), ctypes.sizeof(caption_color))
     except Exception:
         pass
-
-
-_DARKROOM_QSS = """
-QMainWindow {
-    background-color: #0F0E0D;
-    color: #EDE7DD;
-}
-QWidget {
-    color: #EDE7DD;
-    font-size: 13px;
-}
-QFrame#Card {
-    background-color: #181614;
-    border: 1px solid #2A2520;
-    border-radius: 12px;
-}
-QFrame#DropFrame {
-    background-color: #131210;
-    border: 1.5px dashed #3A3229;
-    border-radius: 10px;
-}
-QFrame#DropFrame[dropActive="true"] {
-    background-color: #1D1812;
-    border: 1.5px dashed #D4A359;
-}
-QFrame#FolderRow {
-    background-color: #1C1916;
-    border: 1px solid #2C2721;
-    border-radius: 8px;
-}
-QFrame#FolderRow:hover {
-    background-color: #221E1A;
-    border-color: #3D352C;
-}
-QFrame#StatCard {
-    background-color: #131210;
-    border: 1px solid #28231E;
-    border-radius: 9px;
-}
-QLabel#TitleLabel {
-    font-size: 18px;
-    font-weight: 700;
-    color: #F6F1E9;
-    letter-spacing: 0.2px;
-}
-QLabel#SubtitleLabel {
-    font-size: 12px;
-    color: #8F8679;
-}
-QLabel#VersionPill {
-    background-color: #241F19;
-    border: 1px solid #3C3226;
-    border-radius: 6px;
-    padding: 0px 8px;
-    font-size: 11px;
-    color: #D4A359;
-    font-weight: 600;
-}
-QLabel#StatusPillReady {
-    background-color: #16241B;
-    border: 1px solid #274432;
-    border-radius: 13px;
-    padding: 0px 11px;
-    font-size: 11.5px;
-    color: #5AC487;
-    font-weight: 600;
-}
-QLabel#SectionLabel {
-    font-size: 12px;
-    font-weight: 600;
-    color: #D8CFC2;
-}
-QLabel#MutedLabel {
-    font-size: 11.5px;
-    color: #8F8679;
-}
-QLabel#HeroTitle {
-    font-size: 14px;
-    font-weight: 600;
-    color: #EDE7DD;
-}
-QLabel#FolderName {
-    font-size: 13px;
-    font-weight: 600;
-    color: #F3ECE2;
-}
-QLabel#FolderPath {
-    font-size: 11.5px;
-    color: #8D8477;
-}
-QLabel#StatValue {
-    font-size: 17px;
-    font-weight: 700;
-    color: #F5EFE6;
-}
-QLabel#StatValueAccent {
-    font-size: 17px;
-    font-weight: 700;
-    color: #D4A359;
-}
-QLabel#StatCaption {
-    font-size: 11px;
-    color: #8F8679;
-}
-QScrollArea {
-    background: transparent;
-    border: none;
-}
-QScrollArea > QWidget > QWidget {
-    background: transparent;
-}
-QScrollBar:vertical {
-    background: transparent;
-    width: 6px;
-    margin: 2px;
-}
-QScrollBar::handle:vertical {
-    background: #38312A;
-    border-radius: 3px;
-    min-height: 24px;
-}
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
-    height: 0px;
-}
-QLineEdit {
-    background-color: #12110F;
-    border: 1px solid #2C2721;
-    border-radius: 8px;
-    padding: 7px 11px;
-    color: #EDE7DD;
-    selection-background-color: #D4A359;
-    selection-color: #121110;
-}
-QLineEdit:focus {
-    border-color: #D4A359;
-}
-QPlainTextEdit#SummaryBox {
-    background-color: #12110F;
-    border: 1px solid #2A2520;
-    border-radius: 8px;
-    padding: 6px 8px;
-    color: #D7CFC2;
-    font-size: 11.5px;
-}
-QPushButton {
-    background-color: #211D19;
-    border: 1px solid #352F28;
-    border-radius: 8px;
-    padding: 7px 14px;
-    color: #E7E0D5;
-    font-weight: 600;
-    font-size: 12.5px;
-}
-QPushButton:hover {
-    background-color: #2B2520;
-    border-color: #4D4338;
-}
-QPushButton:pressed {
-    background-color: #1A1714;
-}
-QPushButton:disabled {
-    color: #5D564D;
-    background-color: #171513;
-    border-color: #24201C;
-}
-QPushButton#PrimaryButton {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #E0B268, stop:1 #C99443);
-    border: 1px solid #D9A75A;
-    color: #14120F;
-    padding: 9px 20px;
-    font-size: 13px;
-    font-weight: 700;
-}
-QPushButton#PrimaryButton:hover {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #E9BE78, stop:1 #D49F4D);
-}
-QPushButton#PrimaryButton:disabled {
-    background: #3F3424;
-    border-color: #463A28;
-    color: #7D7262;
-}
-QPushButton#GhostSmallBtn {
-    background-color: #1E1A16;
-    border: 1px solid #383129;
-    border-radius: 7px;
-    padding: 4px 11px;
-    font-size: 12px;
-    color: #D4A359;
-}
-QPushButton#GhostSmallBtn:hover {
-    background-color: #29231C;
-    border-color: #D4A359;
-}
-QPushButton#TextClearBtn {
-    background-color: transparent;
-    border: none;
-    padding: 4px 8px;
-    font-size: 12px;
-    color: #8F8679;
-}
-QPushButton#TextClearBtn:hover {
-    color: #E37961;
-}
-QPushButton#TextClearBtn:disabled {
-    color: #4B453E;
-}
-QPushButton#RowRemoveBtn {
-    background-color: transparent;
-    border: none;
-    border-radius: 6px;
-    padding: 0px;
-    min-width: 24px;
-    max-width: 24px;
-    min-height: 24px;
-    max-height: 24px;
-    font-size: 14px;
-    color: #7D7569;
-}
-QPushButton#RowRemoveBtn:hover {
-    background-color: #33221F;
-    color: #EC826A;
-}
-QPushButton#WarnPillBtn {
-    background-color: #2B1D19;
-    border: 1px solid #6E3A2E;
-    border-radius: 13px;
-    padding: 0px 12px;
-    font-size: 11.5px;
-    color: #F08A72;
-}
-QPushButton#WarnPillBtn:hover {
-    background-color: #3B2520;
-    border-color: #D96B52;
-}
-QPushButton#LangPillBtn {
-    background-color: #1A1714;
-    border: 1px solid #302A23;
-    border-radius: 13px;
-    padding: 0px 12px;
-    font-size: 11.5px;
-    color: #CFC6B8;
-}
-QPushButton#LangPillBtn:hover {
-    border-color: #D4A359;
-    color: #F3ECE2;
-}
-QProgressBar {
-    background-color: #12110F;
-    border: none;
-    border-radius: 3px;
-    height: 6px;
-}
-QProgressBar::chunk {
-    background-color: #D4A359;
-    border-radius: 3px;
-}
-"""
 
 
 def _platform_font_family() -> str:
@@ -452,7 +746,8 @@ except ImportError:
 
 if _HAS_PYSIDE6:
 
-    def _draw_aperture_pixmap(size: int = 64) -> QtGui.QPixmap:
+    def _draw_aperture_pixmap(size: int = 64, palette: Optional[dict[str, Any]] = None) -> QtGui.QPixmap:
+        pal = palette or THEMES["bw_dark"]
         pm = QtGui.QPixmap(size, size)
         pm.fill(QtCore.Qt.GlobalColor.transparent)
         p = QtGui.QPainter(pm)
@@ -460,22 +755,25 @@ if _HAS_PYSIDE6:
 
         cx = cy = size / 2.0
         r_outer = size * 0.45
-        grad = QtGui.QLinearGradient(0, 0, size, size)
-        grad.setColorAt(0.0, QtGui.QColor("#2A241D"))
-        grad.setColorAt(1.0, QtGui.QColor("#151310"))
-        p.setBrush(grad)
-        p.setPen(QtGui.QPen(QtGui.QColor("#D4A359"), max(1.6, size * 0.055)))
+        p.setBrush(QtGui.QColor(pal["logo_ring_fill"]))
+        p.setPen(QtGui.QPen(QtGui.QColor(pal["accent"]), max(1.6, size * 0.055)))
         p.drawEllipse(QtCore.QPointF(cx, cy), r_outer, r_outer)
 
-        # Inner lens glass ring + 6 stylized aperture blades
+        inner_c = QtGui.QColor(pal["logo_ring_inner"])
+        ring_soft = QtGui.QColor(inner_c.red(), inner_c.green(), inner_c.blue(), 95)
         p.setBrush(QtCore.Qt.BrushStyle.NoBrush)
-        p.setPen(QtGui.QPen(QtGui.QColor(212, 163, 89, 120), max(1.0, size * 0.028)))
+        p.setPen(QtGui.QPen(ring_soft, max(1.0, size * 0.028)))
         r_mid = size * 0.28
         p.drawEllipse(QtCore.QPointF(cx, cy), r_mid, r_mid)
 
-        import math
-
-        p.setPen(QtGui.QPen(QtGui.QColor("#E3B770"), max(1.1, size * 0.032), QtCore.Qt.PenStyle.SolidLine, QtCore.Qt.PenCapStyle.RoundCap))
+        p.setPen(
+            QtGui.QPen(
+                inner_c,
+                max(1.1, size * 0.032),
+                QtCore.Qt.PenStyle.SolidLine,
+                QtCore.Qt.PenCapStyle.RoundCap,
+            )
+        )
         for i in range(6):
             ang = math.radians(i * 60 + 15)
             ang2 = math.radians(i * 60 + 75)
@@ -485,13 +783,14 @@ if _HAS_PYSIDE6:
             y2 = cy + math.sin(ang2) * (r_mid * 1.12)
             p.drawLine(QtCore.QPointF(x1, y1), QtCore.QPointF(x2, y2))
 
-        p.setBrush(QtGui.QColor("#D4A359"))
+        p.setBrush(inner_c)
         p.setPen(QtCore.Qt.PenStyle.NoPen)
         p.drawEllipse(QtCore.QPointF(cx, cy), size * 0.075, size * 0.075)
         p.end()
         return pm
 
-    def _draw_folder_pixmap(size: int = 24) -> QtGui.QPixmap:
+    def _draw_folder_pixmap(size: int = 24, palette: Optional[dict[str, Any]] = None) -> QtGui.QPixmap:
+        pal = palette or THEMES["bw_dark"]
         pm = QtGui.QPixmap(size, size)
         pm.fill(QtCore.Qt.GlobalColor.transparent)
         p = QtGui.QPainter(pm)
@@ -507,28 +806,44 @@ if _HAS_PYSIDE6:
         path.lineTo(w * 0.12, h * 0.80)
         path.closeSubpath()
 
-        p.setBrush(QtGui.QColor(212, 163, 89, 38))
-        p.setPen(QtGui.QPen(QtGui.QColor("#D4A359"), 1.5, QtCore.Qt.PenStyle.SolidLine, QtCore.Qt.PenCapStyle.RoundCap, QtCore.Qt.PenJoinStyle.RoundJoin))
+        acc = QtGui.QColor(pal["accent"])
+        fill = QtGui.QColor(acc.red(), acc.green(), acc.blue(), 34)
+        p.setBrush(fill)
+        p.setPen(
+            QtGui.QPen(
+                acc,
+                1.5,
+                QtCore.Qt.PenStyle.SolidLine,
+                QtCore.Qt.PenCapStyle.RoundCap,
+                QtCore.Qt.PenJoinStyle.RoundJoin,
+            )
+        )
         p.drawPath(path)
         p.end()
         return pm
 
     class _ToggleSwitch(QtWidgets.QCheckBox):
-        """Crisp custom-painted pill toggle switch keeping full QCheckBox API."""
+        """Theme-aware custom-painted pill toggle switch keeping full QCheckBox API."""
 
         def __init__(self, text: str = "", parent: Optional[QtWidgets.QWidget] = None) -> None:
             super().__init__(text, parent)
+            self._palette: dict[str, Any] = THEMES["bw_dark"]
             self.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+
+        def set_palette(self, palette: dict[str, Any]) -> None:
+            self._palette = palette
+            self.update()
 
         def sizeHint(self) -> QtCore.QSize:
             fm = self.fontMetrics()
-            w = 40 + (fm.horizontalAdvance(self.text()) + 10 if self.text() else 0)
+            w = 42 + (fm.horizontalAdvance(self.text()) + 10 if self.text() else 0)
             return QtCore.QSize(w, max(24, fm.height() + 6))
 
         def hitButton(self, pos: QtCore.QPoint) -> bool:
             return self.rect().contains(pos)
 
         def paintEvent(self, _event: QtGui.QPaintEvent) -> None:
+            pal = self._palette
             p = QtGui.QPainter(self)
             p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
 
@@ -539,19 +854,19 @@ if _HAS_PYSIDE6:
             checked = self.isChecked()
             enabled = self.isEnabled()
             if not enabled:
-                track_color = QtGui.QColor("#24201C")
-                thumb_color = QtGui.QColor("#6E665C")
+                track_color = QtGui.QColor(pal["switch_off_bg"])
+                thumb_color = QtGui.QColor(pal["muted"])
             elif checked:
-                track_color = QtGui.QColor("#D4A359")
-                thumb_color = QtGui.QColor("#141210")
+                track_color = QtGui.QColor(pal["accent"])
+                thumb_color = QtGui.QColor(pal["switch_on_thumb"])
             else:
-                track_color = QtGui.QColor("#2C2620")
-                thumb_color = QtGui.QColor("#9E9486")
+                track_color = QtGui.QColor(pal["switch_off_bg"])
+                thumb_color = QtGui.QColor(pal["switch_off_thumb"])
 
             if checked:
                 p.setPen(QtCore.Qt.PenStyle.NoPen)
             else:
-                p.setPen(QtGui.QPen(QtGui.QColor("#40382F"), 1.0))
+                p.setPen(QtGui.QPen(QtGui.QColor(pal["switch_off_border"]), 1.0))
             p.setBrush(track_color)
             p.drawRoundedRect(track_rect, track_h / 2.0, track_h / 2.0)
 
@@ -563,7 +878,7 @@ if _HAS_PYSIDE6:
             p.drawEllipse(QtCore.QRectF(kx, ky, knob_d, knob_d))
 
             if self.text():
-                p.setPen(QtGui.QColor("#DCD4C8") if enabled else QtGui.QColor("#686056"))
+                p.setPen(QtGui.QColor(pal["text"]) if enabled else QtGui.QColor(pal["muted"]))
                 text_rect = QtCore.QRect(track_w + 10, 0, self.width() - track_w - 10, self.height())
                 p.drawText(
                     text_rect,
@@ -573,12 +888,13 @@ if _HAS_PYSIDE6:
             p.end()
 
     class _FolderRowWidget(QtWidgets.QFrame):
-        """Single folder card with painted badge, title/path stack, and inline remove button."""
+        """Single folder card with theme-reactive icon badge, title/path stack, and inline remove button."""
 
         def __init__(
             self,
             folder_path: str,
             on_remove: Callable[[str], None],
+            palette: dict[str, Any],
             parent: Optional[QtWidgets.QWidget] = None,
         ) -> None:
             super().__init__(parent)
@@ -590,10 +906,10 @@ if _HAS_PYSIDE6:
             lay.setContentsMargins(10, 6, 8, 6)
             lay.setSpacing(10)
 
-            icon_lbl = QtWidgets.QLabel()
-            icon_lbl.setPixmap(_draw_folder_pixmap(22))
-            icon_lbl.setFixedSize(24, 24)
-            lay.addWidget(icon_lbl)
+            self.icon_lbl = QtWidgets.QLabel()
+            self.icon_lbl.setPixmap(_draw_folder_pixmap(22, palette))
+            self.icon_lbl.setFixedSize(24, 24)
+            lay.addWidget(self.icon_lbl)
 
             text_col = QtWidgets.QVBoxLayout()
             text_col.setContentsMargins(0, 0, 0, 0)
@@ -614,6 +930,9 @@ if _HAS_PYSIDE6:
             self.rm_btn.clicked.connect(lambda: on_remove(self.folder_path))
             lay.addWidget(self.rm_btn)
 
+        def set_palette(self, palette: dict[str, Any]) -> None:
+            self.icon_lbl.setPixmap(_draw_folder_pixmap(22, palette))
+
         def set_controls_enabled(self, enabled: bool) -> None:
             self.rm_btn.setEnabled(enabled)
 
@@ -625,7 +944,7 @@ if _HAS_PYSIDE6:
         install_done = QtCore.Signal(str)
 
     class LensNoteMainWindow(QtWidgets.QMainWindow):
-        """Minimalist darkroom Qt main window for configuring and running lens-note."""
+        """Minimalist multi-theme Qt main window with auto light/dark switching."""
 
         def __init__(
             self,
@@ -633,14 +952,14 @@ if _HAS_PYSIDE6:
             project_root: Optional[Path] = None,
             open_browser_fn: Optional[Callable[[Path], None]] = None,
             config_loader: Optional[Callable[[], dict[str, Any]]] = None,
-            config_saver: Optional[Callable[[list[str], list[str], str], None]] = None,
+            config_saver: Optional[Callable[..., None]] = None,
         ) -> None:
             super().__init__()
             self.project_root = project_root
             self.open_browser_fn = open_browser_fn or open_path_in_os
             self._config_loader = config_loader or (lambda: _default_config_loader(self.project_root))
             self._config_saver = config_saver or (
-                lambda r, e, l: _default_config_saver(self.project_root, r, e, l)
+                lambda r, e, l, th="auto": _default_config_saver(self.project_root, r, e, l, th)
             )
             self._busy = False
             self._last_report: Optional[Path] = None
@@ -650,13 +969,17 @@ if _HAS_PYSIDE6:
             raw_lang = cfg.get("Lang") or detect_default_lang()
             self.lang: str = raw_lang if raw_lang in ("zh", "en") else "zh"
 
+            raw_theme = str(cfg.get("Theme") or "auto").strip()
+            self.theme_key: str = raw_theme if raw_theme in THEME_ORDER else "auto"
+            self._active_palette: dict[str, Any] = resolve_theme_palette(self.theme_key)
+
             saved_roots = [str(Path(r).resolve()) for r in (cfg.get("PhotoRoots") or []) if Path(r).is_dir()]
             raw_excludes = list(cfg.get("ExcludeFolders") or [])
             if initial_roots:
                 merged, _, _ = merge_dropped_folders(saved_roots, initial_roots)
                 self.photo_roots = merged
                 if merged != saved_roots:
-                    self._save_config(merged, raw_excludes, self.lang)
+                    self._save_config(merged, raw_excludes, self.lang, self.theme_key)
             else:
                 self.photo_roots = saved_roots
             self.exclude_folders: list[str] = raw_excludes
@@ -669,26 +992,73 @@ if _HAS_PYSIDE6:
             self._bridge.install_done.connect(self._on_install_done)
 
             self.setAcceptDrops(True)
-            self.setStyleSheet(_DARKROOM_QSS)
-            self.setWindowIcon(QtGui.QIcon(_draw_aperture_pixmap(64)))
             self.setMinimumSize(620, 540)
-            self.resize(670, 595)
+            self.resize(680, 600)
             self._build_ui()
-            _apply_windows_dark_titlebar(int(self.winId()))
+            self._connect_system_theme_signal()
+            self._apply_theme()
             self._apply_texts()
             self._refresh_folders_list()
             self._refresh_exiftool_status()
             self._refresh_last_report_state()
 
-        def _save_config(self, roots: list[str], excludes: list[str], lang: str) -> None:
+        def _connect_system_theme_signal(self) -> None:
             try:
-                self._config_saver(roots, excludes, lang)
+                app = QtWidgets.QApplication.instance()
+                if app is not None and hasattr(app, "styleHints"):
+                    hints = app.styleHints()
+                    if hasattr(hints, "colorSchemeChanged"):
+                        hints.colorSchemeChanged.connect(self._on_system_color_scheme_changed)
+            except Exception:
+                pass
+
+        def _on_system_color_scheme_changed(self, *_args: Any) -> None:
+            if self.theme_key == "auto":
+                self._apply_theme()
+
+        def _save_config(
+            self, roots: list[str], excludes: list[str], lang: str, theme: Optional[str] = None
+        ) -> None:
+            chosen_theme = theme or self.theme_key
+            try:
+                sig = inspect.signature(self._config_saver)
+                params = list(sig.parameters.values())
+                accepts_var = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in params)
+                if accepts_var or len(params) >= 4:
+                    self._config_saver(roots, excludes, lang, chosen_theme)
+                else:
+                    self._config_saver(roots, excludes, lang)
             except Exception:
                 pass
 
         def _persist_current_config(self) -> None:
             self.exclude_folders = parse_exclude_text(self.exclude_edit.text())
-            self._save_config(self.photo_roots, self.exclude_folders, self.lang)
+            self._save_config(self.photo_roots, self.exclude_folders, self.lang, self.theme_key)
+
+        def set_theme(self, theme_key: str) -> None:
+            if self._busy:
+                return
+            self.theme_key = theme_key if theme_key in THEME_ORDER else "auto"
+            self._persist_current_config()
+            self._apply_theme()
+            self._refresh_theme_menu_labels()
+
+        def _apply_theme(self) -> None:
+            pal = resolve_theme_palette(self.theme_key)
+            self._active_palette = pal
+            self.setStyleSheet(build_theme_qss(pal))
+            icon_pm = _draw_aperture_pixmap(64, pal)
+            self.setWindowIcon(QtGui.QIcon(icon_pm))
+            app = QtWidgets.QApplication.instance()
+            if app is not None:
+                app.setWindowIcon(QtGui.QIcon(icon_pm))
+            self.logo_lbl.setPixmap(_draw_aperture_pixmap(38, pal))
+            self.hero_icon.setPixmap(_draw_folder_pixmap(34, pal))
+            self.cache_cb.set_palette(pal)
+            self.db_cb.set_palette(pal)
+            for row_w in self._row_widgets:
+                row_w.set_palette(pal)
+            _apply_windows_titlebar_theme(int(self.winId()), pal)
 
         def _build_ui(self) -> None:
             central = QtWidgets.QWidget(self)
@@ -697,14 +1067,13 @@ if _HAS_PYSIDE6:
             root_layout.setContentsMargins(20, 16, 20, 18)
             root_layout.setSpacing(12)
 
-            # Header with custom Aperture Logo + Environment Pill + Language Toggle
+            # Header
             header = QtWidgets.QHBoxLayout()
             header.setSpacing(12)
 
-            logo_lbl = QtWidgets.QLabel()
-            logo_lbl.setPixmap(_draw_aperture_pixmap(38))
-            logo_lbl.setFixedSize(38, 38)
-            header.addWidget(logo_lbl)
+            self.logo_lbl = QtWidgets.QLabel()
+            self.logo_lbl.setFixedSize(38, 38)
+            header.addWidget(self.logo_lbl)
 
             title_col = QtWidgets.QVBoxLayout()
             title_col.setSpacing(2)
@@ -726,7 +1095,7 @@ if _HAS_PYSIDE6:
             header.addLayout(title_col, 1)
 
             pills_col = QtWidgets.QHBoxLayout()
-            pills_col.setSpacing(7)
+            pills_col.setSpacing(6)
             self.et_status_label = QtWidgets.QLabel()
             self.et_status_label.setObjectName("StatusPillReady")
             self.et_status_label.setFixedHeight(26)
@@ -737,14 +1106,34 @@ if _HAS_PYSIDE6:
             self.et_install_btn.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
             self.et_install_btn.clicked.connect(self._on_install_exiftool)
 
+            self.theme_btn = QtWidgets.QPushButton()
+            self.theme_btn.setObjectName("HeaderPillBtn")
+            self.theme_btn.setFixedHeight(26)
+            self.theme_btn.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+            self.theme_menu = QtWidgets.QMenu(self)
+            self._theme_actions: dict[str, QtGui.QAction] = {}
+            theme_group = QtGui.QActionGroup(self)
+            theme_group.setExclusive(True)
+            for idx, tkey in enumerate(THEME_ORDER):
+                if idx == 1:
+                    self.theme_menu.addSeparator()
+                act = QtGui.QAction(self)
+                act.setCheckable(True)
+                act.triggered.connect(lambda _chk=False, k=tkey: self.set_theme(k))
+                theme_group.addAction(act)
+                self.theme_menu.addAction(act)
+                self._theme_actions[tkey] = act
+            self.theme_btn.setMenu(self.theme_menu)
+
             self.lang_btn = QtWidgets.QPushButton()
-            self.lang_btn.setObjectName("LangPillBtn")
+            self.lang_btn.setObjectName("HeaderPillBtn")
             self.lang_btn.setFixedHeight(26)
             self.lang_btn.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
             self.lang_btn.clicked.connect(self.toggle_language)
 
             pills_col.addWidget(self.et_status_label)
             pills_col.addWidget(self.et_install_btn)
+            pills_col.addWidget(self.theme_btn)
             pills_col.addWidget(self.lang_btn)
             header.addLayout(pills_col, 0)
             root_layout.addLayout(header)
@@ -753,7 +1142,7 @@ if _HAS_PYSIDE6:
             folders_card = QtWidgets.QFrame()
             folders_card.setObjectName("Card")
             fc_lay = QtWidgets.QVBoxLayout(folders_card)
-            fc_lay.setContentsMargins(15, 13, 15, 13)
+            fc_lay.setContentsMargins(15, 13, 15, 14)
             fc_lay.setSpacing(10)
 
             fc_head = QtWidgets.QHBoxLayout()
@@ -792,16 +1181,15 @@ if _HAS_PYSIDE6:
             hero_lay = QtWidgets.QVBoxLayout(hero_page)
             hero_lay.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
             hero_lay.setSpacing(6)
-            hero_icon = QtWidgets.QLabel()
-            hero_icon.setPixmap(_draw_folder_pixmap(34))
-            hero_icon.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+            self.hero_icon = QtWidgets.QLabel()
+            self.hero_icon.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
             self.hero_title = QtWidgets.QLabel()
             self.hero_title.setObjectName("HeroTitle")
             self.hero_title.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
             self.hero_sub = QtWidgets.QLabel()
             self.hero_sub.setObjectName("MutedLabel")
             self.hero_sub.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-            hero_lay.addWidget(hero_icon)
+            hero_lay.addWidget(self.hero_icon)
             hero_lay.addWidget(self.hero_title)
             hero_lay.addWidget(self.hero_sub)
             self.drop_stack.addWidget(hero_page)
@@ -891,7 +1279,7 @@ if _HAS_PYSIDE6:
             self.stats_frame.setVisible(False)
             act_lay.addWidget(self.stats_frame)
 
-            # Log/error readout (hidden when idle so there is zero empty box clutter)
+            # Log/error readout (hidden when idle)
             self.summary_box = QtWidgets.QPlainTextEdit()
             self.summary_box.setObjectName("SummaryBox")
             self.summary_box.setReadOnly(True)
@@ -925,11 +1313,19 @@ if _HAS_PYSIDE6:
 
             root_layout.addWidget(act_card)
 
+        def _refresh_theme_menu_labels(self) -> None:
+            for tkey, act in self._theme_actions.items():
+                act.setText(t(self.lang, f"gui_theme_{tkey}"))
+                act.setChecked(tkey == self.theme_key)
+            cur_name = t(self.lang, f"gui_theme_{self.theme_key}")
+            self.theme_btn.setText(f"{cur_name} ▾")
+
         def _apply_texts(self) -> None:
             self.setWindowTitle(t(self.lang, "gui_win_title"))
             self.title_label.setText(t(self.lang, "gui_win_title"))
             self.subtitle_label.setText(t(self.lang, "gui_subtitle"))
             self.lang_btn.setText(t(self.lang, "gui_lang_btn"))
+            self._refresh_theme_menu_labels()
             self.folders_title.setText(t(self.lang, "gui_folders_title"))
             self.drop_hint_label.setText(t(self.lang, "gui_drop_hint"))
             self.hero_title.setText(t(self.lang, "gui_drop_hero_title"))
@@ -966,7 +1362,7 @@ if _HAS_PYSIDE6:
             self._row_widgets.clear()
 
             for r in self.photo_roots:
-                row_w = _FolderRowWidget(r, self._remove_single_folder)
+                row_w = _FolderRowWidget(r, self._remove_single_folder, self._active_palette)
                 self.rows_layout.insertWidget(self.rows_layout.count() - 1, row_w)
                 self._row_widgets.append(row_w)
 
@@ -1007,6 +1403,7 @@ if _HAS_PYSIDE6:
             self._busy = busy
             for w in (
                 self.lang_btn,
+                self.theme_btn,
                 self.add_btn,
                 self.exclude_edit,
                 self.cache_cb,
@@ -1267,7 +1664,7 @@ def launch_qt_gui(
     project_root: Optional[Path] = None,
     open_browser_fn: Optional[Callable[[Path], None]] = None,
     config_loader: Optional[Callable[[], dict[str, Any]]] = None,
-    config_saver: Optional[Callable[[list[str], list[str], str], None]] = None,
+    config_saver: Optional[Callable[..., None]] = None,
 ) -> int:
     """Launch the PySide6 desktop control window."""
     from PySide6 import QtGui as _QtGui
@@ -1283,9 +1680,7 @@ def launch_qt_gui(
 
     app = _QtWidgets.QApplication.instance() or _QtWidgets.QApplication(sys.argv[:1])
     app.setApplicationName("lens-note")
-    app.setWindowIcon(_QtGui.QIcon(_draw_aperture_pixmap(64)))
     app.setFont(_QtGui.QFont(_platform_font_family(), 10))
-    app.setStyleSheet(_DARKROOM_QSS)
 
     win = LensNoteMainWindow(
         initial_roots=initial_roots,

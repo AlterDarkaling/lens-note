@@ -36,11 +36,14 @@ from src.exif_scanner import _apply_burst_folding, _run_exiftool_batch, scan_lib
 from src.exiftool_setup import install_exiftool, resolve_exiftool
 from src.gear_normalizer import GearNormalizer
 from src.gui_qt import (
+    THEMES,
+    build_theme_qss,
     find_latest_report,
     format_gui_summary,
     launch_qt_gui,
     merge_dropped_folders,
     parse_exclude_text,
+    resolve_theme_palette,
 )
 from src.rating_sources import (
     _norm_dir_key,
@@ -889,6 +892,20 @@ class TestGuiHelpers(unittest.TestCase):
         self.assertEqual(done_vals, [""])
         self.assertTrue(any("read-only" in msg for msg in logs))
 
+    def test_theme_presets_include_bw_and_auto_resolution(self):
+        for key in ("bw_light", "bw_dark", "slate_blue", "daylight_blue", "amber_dark"):
+            self.assertIn(key, THEMES)
+            qss = build_theme_qss(THEMES[key])
+            self.assertIn(THEMES[key]["bg"], qss)
+            self.assertIn(THEMES[key]["accent"], qss)
+
+        p_light = resolve_theme_palette("auto", system_is_dark=False)
+        p_dark = resolve_theme_palette("auto", system_is_dark=True)
+        self.assertEqual(p_light["key"], "bw_light")
+        self.assertEqual(p_dark["key"], "bw_dark")
+        self.assertFalse(p_light["is_dark"])
+        self.assertTrue(p_dark["is_dark"])
+
     def test_qt_main_window_offscreen(self):
         try:
             import PySide6  # noqa: F401
@@ -918,6 +935,11 @@ class TestGuiHelpers(unittest.TestCase):
             win.toggle_language()
             app.processEvents()
             self.assertEqual(win.lang, "en")
+            for th in ("bw_light", "bw_dark", "slate_blue", "auto"):
+                win.set_theme(th)
+                app.processEvents()
+                self.assertEqual(win.theme_key, th)
+                self.assertFalse(win.grab().isNull())
             win.close()
             app.processEvents()
 
