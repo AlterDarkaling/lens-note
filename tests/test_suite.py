@@ -976,6 +976,15 @@ class TestEntrypointAndSmoke(unittest.TestCase):
             self.assertEqual(rc_fb, 0)
             m_cli_fb.assert_called_once()
 
+    def test_start_bat_prefers_fast_py_launcher_and_exe_over_shims(self):
+        bat_text = (PROJECT_ROOT / "Start-LensNote.bat").read_text(encoding="utf-8")
+        py_pos = bat_text.find("where py")
+        python_pos = bat_text.find("where python ")
+        self.assertNotEqual(py_pos, -1, "Start-LensNote.bat should check py launcher")
+        self.assertIn("pythonw.exe", bat_text)
+        if python_pos != -1:
+            self.assertLess(py_pos, python_pos, "Start-LensNote.bat must prefer py launcher before bare python shim")
+
 
 class TestPackagingSpec(unittest.TestCase):
     def test_pyinstaller_spec_excludes_heavy_qt_and_bundles_assets(self):
