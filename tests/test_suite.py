@@ -911,7 +911,12 @@ class TestGuiHelpers(unittest.TestCase):
                 config_saver=lambda *_: None,
             )
             self.assertEqual(win.photo_roots, [str(p1.resolve())])
+            win.show()
+            app.processEvents()
+            pm = win.grab()
+            self.assertFalse(pm.isNull())
             win.toggle_language()
+            app.processEvents()
             self.assertEqual(win.lang, "en")
             win.close()
             app.processEvents()
