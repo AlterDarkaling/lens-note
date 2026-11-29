@@ -1015,8 +1015,8 @@ class TestEntrypointAndSmoke(unittest.TestCase):
 
 class TestPackagingSpec(unittest.TestCase):
     def test_pyinstaller_spec_excludes_heavy_qt_and_bundles_assets(self):
-        spec_path = PROJECT_ROOT / "packaging" / "lens_note.spec"
-        self.assertTrue(spec_path.is_file(), "packaging/lens_note.spec missing")
+        spec_path = PROJECT_ROOT / "scripts" / "lens_note.spec"
+        self.assertTrue(spec_path.is_file(), "scripts/lens_note.spec missing")
         spec_text = spec_path.read_text(encoding="utf-8")
         self.assertIn("report_template.html", spec_text)
         self.assertIn("gear_aliases.json", spec_text)
@@ -1030,7 +1030,7 @@ class TestPackagingSpec(unittest.TestCase):
             self.assertIn(mod, spec_text)
 
     def test_build_release_archive_names_and_exiftool_staging(self):
-        from packaging.build_release import format_archive_name, stage_exiftool_tools
+        from scripts.build_release import format_archive_name, stage_exiftool_tools
 
         self.assertEqual(format_archive_name("v1.1.0", "win32"), "lens-note-v1.1.0-windows-x64.zip")
         self.assertEqual(format_archive_name("v1.1.0", "darwin"), "lens-note-v1.1.0-macos-arm64.zip")

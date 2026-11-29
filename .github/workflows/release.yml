@@ -72,7 +72,7 @@ jobs:
           fi
 
       - name: Build portable bundle with pre-bundled ExifTool
-        run: python packaging/build_release.py --version "${{ steps.ver.outputs.tag }}" --output-dir release_dist
+        run: python scripts/build_release.py --version "${{ steps.ver.outputs.tag }}" --output-dir release_dist
 
       - name: Upload built archive
         uses: actions/upload-artifact@v4

@@ -53,7 +53,7 @@ python lens_note.py "D:\Windows\文档\2026" --no-cache
 
 # 本地构建跨平台免安装发行包
 pip install -r requirements-build.txt
-python packaging/build_release.py --version v1.1.0
+python scripts/build_release.py --version v1.1.0
 
 # 运行隔离自动化测试
 python -m unittest discover -s tests -v

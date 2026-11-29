@@ -53,7 +53,7 @@ python lens_note.py "D:\Photos\2026" --no-cache
 
 # Build portable desktop archive locally
 pip install -r requirements-build.txt
-python packaging/build_release.py --version v1.1.0
+python scripts/build_release.py --version v1.1.0
 
 # Run isolated automated tests
 python -m unittest discover -s tests -v

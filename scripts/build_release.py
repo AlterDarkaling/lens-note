@@ -106,7 +106,7 @@ def build_release(
     staging_tools = PROJECT_ROOT / ".release_staging" / "tools"
     dist_dir = PROJECT_ROOT / "dist"
     out_dir = Path(output_dir).resolve() if output_dir else dist_dir
-    spec_path = PROJECT_ROOT / "packaging" / "lens_note.spec"
+    spec_path = PROJECT_ROOT / "scripts" / "lens_note.spec"
 
     try:
         version_file.write_text(
