@@ -18,15 +18,31 @@
 
 ## Quick Start
 
-1. Ensure **Python 3.9+** is installed (no `pip install` needed).
-2. Double-click **`Start-LensNote.bat`** (or drag one or multiple photo folders directly onto `Start-LensNote.bat`).
-   - If ExifTool is missing, it can auto-download the official 64-bit Windows build into `tools\`.
-3. Generated HTML reports are saved in `output\` and opened automatically in your browser.
+### Option 1: Portable Desktop App (Recommended — GitHub Releases)
 
-## CLI Usage
+Download the archive for your OS from [**GitHub Releases**](../../releases) (Python and ExifTool are pre-bundled — extract and run):
+
+- **Windows (`windows-x64.zip`)**: Extract and double-click `lens-note\LensNote.exe` (or drag photo folders directly onto the window or `.exe`).
+- **macOS Apple Silicon (`macos-arm64.zip`)**: Extract `LensNote.app` into `/Applications`. On first launch of an unsigned build, **Right-click → Open** or run `xattr -cr /Applications/LensNote.app`.
+- **Linux (`linux-x64.tar.gz`)**: Extract and run `./lens-note/LensNote`.
+
+Generated HTML reports are saved to `~/Documents/lens-note` (or `output\` when running from source) and open automatically in your default browser.
+
+### Option 2: Run from Source (Zero-Dependency CLI or Optional Qt GUI)
+
+1. Ensure **Python 3.9+** is installed.
+2. **CLI / Drag & Drop (0 pip dependencies)**: Drag photo folders onto `Start-LensNote.bat`, or run `python lens_note.py "D:\Photos\2025" "D:\Photos\2026"` (or `--cli` for the interactive menu).
+3. **Desktop GUI from source**: Install optional UI dependencies and run:
 
 ```bash
-# Multi-year combined recap
+pip install -r requirements-build.txt
+python lens_note.py --gui
+```
+
+## CLI & Packaging Usage
+
+```bash
+# Multi-year combined recap (zero-dependency CLI)
 python lens_note.py "D:\Photos\2025" "D:\Photos\2026"
 
 # Skip reading photo software DBs (embedded & .xmp only)
@@ -34,6 +50,10 @@ python lens_note.py "D:\Photos\2026" --no-db
 
 # Force full EXIF rescan
 python lens_note.py "D:\Photos\2026" --no-cache
+
+# Build portable desktop archive locally
+pip install -r requirements-build.txt
+python packaging/build_release.py --version v1.1.0
 
 # Run isolated automated tests
 python -m unittest discover -s tests -v

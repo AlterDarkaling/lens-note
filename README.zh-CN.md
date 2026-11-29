@@ -18,15 +18,31 @@
 
 ## 快速上手
 
-1. 确保系统已安装 **Python 3.9+**（无需安装任何第三方库）。
-2. 双击 **`Start-LensNote.bat`** 按菜单添加 `2025` / `2026` 等照片文件夹即可生成；或者直接**选中一个或多个照片文件夹拖到 `Start-LensNote.bat` 图标上**。
-   - 若未安装 ExifTool，启动时会提示一键自动下载官方 64 位版本到 `tools\`。
-3. 生成的 HTML 报告保存在 `output\` 目录并自动在浏览器打开。
+### 方式一：下载免安装桌面版（推荐 · GitHub Releases）
 
-## 命令行用法
+前往 [**GitHub Releases**](../../releases) 下载对应系统的便携压缩包（已预置 Python 运行时与 ExifTool，解压即可直接使用）：
+
+- **Windows (`windows-x64.zip`)**：解压后双击 `lens-note\LensNote.exe`，直接**把照片文件夹拖入窗口**（或拖到 `.exe` 上）即可生成报告。
+- **macOS Apple Silicon (`macos-arm64.zip`)**：解压后将 `LensNote.app` 拖入「应用程序」。首次打开未签名应用如遇拦截，可 **按住 Control + 点击 → 打开**，或在终端执行 `xattr -cr /Applications/LensNote.app`。
+- **Linux (`linux-x64.tar.gz`)**：解压后运行 `./lens-note/LensNote`。
+
+免安装版生成的 HTML 报告默认保存在个人目录的 `Documents/lens-note`（源码运行则在 `output\`），生成后自动用默认浏览器打开。
+
+### 方式二：从源码运行（核心 CLI 零依赖 / 可选 Qt 桌面窗）
+
+1. 确保系统已安装 **Python 3.9+**。
+2. **命令行 / 拖放批处理（0 第三方依赖）**：直接把照片文件夹拖到 **`Start-LensNote.bat`** 上，或使用 `python lens_note.py --cli` 进入终端菜单。
+3. **源码启动桌面 GUI**：安装构建/桌面壳依赖后运行：
 
 ```bash
-# 跨年份多目录合并复盘
+pip install -r requirements-build.txt
+python lens_note.py --gui
+```
+
+## 命令行与本地打包
+
+```bash
+# 跨年份多目录合并复盘（纯标准库零依赖）
 python lens_note.py "D:\Windows\文档\2025" "D:\Windows\文档\2026"
 
 # 跳过修图软件数据库，仅读图片内嵌与 .xmp 星标
@@ -34,6 +50,10 @@ python lens_note.py "D:\Windows\文档\2026" --no-db
 
 # 忽略缓存强制全量重扫
 python lens_note.py "D:\Windows\文档\2026" --no-cache
+
+# 本地构建跨平台免安装发行包
+pip install -r requirements-build.txt
+python packaging/build_release.py --version v1.1.0
 
 # 运行隔离自动化测试
 python -m unittest discover -s tests -v

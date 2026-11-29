@@ -13,10 +13,12 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import posixpath
 import re
 import sqlite3
 import string
-from pathlib import Path
+import sys
+from pathlib import Path, PurePosixPath
 from typing import Iterable, Optional
 
 from .i18n import t
@@ -40,10 +42,14 @@ def _sqlite_ro_connect(db_path: Path, timeout: float = 5.0) -> sqlite3.Connectio
 
 
 def _norm_dir_key(dir_path: str) -> str:
+    raw = (dir_path or "").strip()
+    if raw.startswith("/") and not raw.startswith("//"):
+        normed = posixpath.normpath(raw).rstrip("/")
+        return (normed or "/").lower()
     try:
-        p = os.path.abspath(os.path.normpath(dir_path))
+        p = os.path.abspath(os.path.normpath(raw))
     except Exception:
-        p = os.path.normpath(dir_path)
+        p = os.path.normpath(raw)
     return p.rstrip("\\/").lower()
 
 
@@ -56,7 +62,7 @@ def _dir_in_scopes(dir_lower: str, scope_norms: list[str]) -> bool:
     return False
 
 
-def _windows_special_dirs() -> list[Path]:
+def _platform_special_dirs() -> list[Path]:
     dirs: list[Path] = []
     home = Path.home()
     for sub in ("Documents", "Pictures"):
@@ -81,6 +87,9 @@ def _windows_special_dirs() -> list[Path]:
         except Exception:
             pass
     return dirs
+
+
+_windows_special_dirs = _platform_special_dirs
 
 
 def discover_lightroom_catalogs(photo_roots: list[Path], explicit_catalog: Optional[str] = None) -> list[Path]:
@@ -186,6 +195,10 @@ def discover_pixcake_dbs(explicit_root: Optional[str] = None) -> list[Path]:
                 roots.append(Path(appdata) / sub)
         if localapp:
             roots.append(Path(localapp) / "PixCake-qt_pro/db")
+        if sys.platform == "darwin":
+            mac_sup = Path.home() / "Library" / "Application Support"
+            for sub in ("PixCake-qt_pro/db", "PixCake-qt/db", "PixCake/db"):
+                roots.append(mac_sup / sub)
 
     found: list[Path] = []
     seen: set[str] = set()
@@ -216,6 +229,8 @@ def discover_pixpretty_dbs(explicit_root: Optional[str] = None) -> list[Path]:
             roots.append(Path(localapp) / "YanYu Software" / "PixPretty" / "config")
         if appdata:
             roots.append(Path(appdata) / "YanYu Software" / "PixPretty" / "config")
+        if sys.platform == "darwin":
+            roots.append(Path.home() / "Library" / "Application Support" / "YanYu Software" / "PixPretty" / "config")
 
     found: list[Path] = []
     seen: set[str] = set()
@@ -331,29 +346,46 @@ def read_capture_one_ratings(
 ) -> dict[tuple[str, str], tuple[int, int]]:
     ratings: dict[tuple[str, str], tuple[int, int]] = {}
     cat_dir = str(cat_path.resolve().parent)
-    sql = """
-        SELECT COALESCE(p.ZWINROOT, ''), COALESCE(p.ZRELATIVEPATH, ''), i.ZIMAGEFILENAME,
-               MAX(CAST(COALESCE(m.ZBASIC_RATING, 0) AS INTEGER))
-        FROM ZVARIANTMETADATA m
-        JOIN ZVARIANTLAYER l ON m.ZLAYER = l.Z_PK
-        JOIN ZVARIANT v ON l.ZVARIANT = v.Z_PK
-        JOIN ZIMAGE i ON v.ZIMAGE = i.Z_PK
-        JOIN ZPATHLOCATION p ON i.ZIMAGELOCATION = p.Z_PK
-        WHERE COALESCE(m.ZBASIC_RATING, 0) >= 1
-          AND COALESCE(i.ZISTRASHED, 0) = 0
-        GROUP BY p.Z_PK, LOWER(i.ZIMAGEFILENAME)
-    """
     con = _sqlite_ro_connect(cat_path)
     try:
-        for winroot, relp, fn, rt in con.execute(sql):
+        cols = {str(r[1]).upper() for r in con.execute("PRAGMA table_info(ZPATHLOCATION)")}
+        if "ZMACROOT" in cols and "ZWINROOT" in cols:
+            if sys.platform == "win32":
+                root_expr = "COALESCE(NULLIF(p.ZWINROOT, ''), p.ZMACROOT, '')"
+            else:
+                root_expr = "COALESCE(NULLIF(p.ZMACROOT, ''), p.ZWINROOT, '')"
+        elif "ZMACROOT" in cols:
+            root_expr = "COALESCE(p.ZMACROOT, '')"
+        elif "ZWINROOT" in cols:
+            root_expr = "COALESCE(p.ZWINROOT, '')"
+        else:
+            root_expr = "''"
+
+        sql = f"""
+            SELECT {root_expr}, COALESCE(p.ZRELATIVEPATH, ''), i.ZIMAGEFILENAME,
+                   MAX(CAST(COALESCE(m.ZBASIC_RATING, 0) AS INTEGER))
+            FROM ZVARIANTMETADATA m
+            JOIN ZVARIANTLAYER l ON m.ZLAYER = l.Z_PK
+            JOIN ZVARIANT v ON l.ZVARIANT = v.Z_PK
+            JOIN ZIMAGE i ON v.ZIMAGE = i.Z_PK
+            JOIN ZPATHLOCATION p ON i.ZIMAGELOCATION = p.Z_PK
+            WHERE COALESCE(m.ZBASIC_RATING, 0) >= 1
+              AND COALESCE(i.ZISTRASHED, 0) = 0
+            GROUP BY p.Z_PK, LOWER(i.ZIMAGEFILENAME)
+        """
+        for root_val, relp, fn, rt in con.execute(sql):
             if not fn:
                 continue
             ext = Path(fn).suffix.lower()
             if allowed_exts and ext not in allowed_exts:
                 continue
-            base_root = winroot.strip() if winroot and winroot.strip() else cat_dir
-            rel_clean = (relp or "").strip().lstrip("\\/")
-            dir_part = os.path.join(base_root, rel_clean) if rel_clean else base_root
+            base_root = root_val.strip() if root_val and root_val.strip() else cat_dir
+            if base_root.startswith("/") and not base_root.startswith("//"):
+                rel_clean = (relp or "").strip().replace("\\", "/").lstrip("/")
+                dir_part = posixpath.join(base_root, rel_clean) if rel_clean else base_root
+            else:
+                rel_clean = (relp or "").strip().lstrip("\\/")
+                dir_part = os.path.join(base_root, rel_clean) if rel_clean else base_root
             dkey = _norm_dir_key(dir_part)
             if scope_norms and not _dir_in_scopes(dkey, scope_norms):
                 continue
@@ -465,27 +497,51 @@ def read_pixpretty_ratings(
             con = _sqlite_ro_connect(dbp, timeout=3.0)
             try:
                 for rid, relp, fn, lv, fl in con.execute(sql):
-                    rkey = (rid or "").strip().rstrip("\\/").lower()
-                    rel_clean = (relp or "").strip().replace("/", "\\")
+                    rid_raw = (rid or "").strip()
+                    rel_raw = (relp or "").strip()
+                    rkey = rid_raw.rstrip("\\/").lower()
                     fullp = ""
-                    if rkey in guid_to_drive:
-                        fullp = os.path.normpath(os.path.join(guid_to_drive[rkey], rel_clean.lstrip("\\/")))
-                    elif re.match(r"^[a-zA-Z]:([\\/]|$)", (rid or "").strip()):
-                        drv = rid.strip()[:2] + "\\"
-                        fullp = os.path.normpath(os.path.join(drv, rel_clean.lstrip("\\/")))
-                    elif re.match(r"^[a-zA-Z]:[\\/]", rel_clean):
-                        fullp = os.path.normpath(rel_clean)
+                    is_posix = False
+                    if rid_raw.startswith("/") and not rid_raw.startswith("//"):
+                        is_posix = True
+                        rel_posix = rel_raw.replace("\\", "/").lstrip("/")
+                        fullp = posixpath.normpath(posixpath.join(rid_raw, rel_posix)) if rel_posix else posixpath.normpath(rid_raw)
+                    elif rel_raw.startswith("/") and not rel_raw.startswith("//"):
+                        is_posix = True
+                        fullp = posixpath.normpath(rel_raw)
+                    elif rkey in guid_to_drive:
+                        rel_win = rel_raw.replace("/", "\\").lstrip("\\/")
+                        fullp = os.path.normpath(os.path.join(guid_to_drive[rkey], rel_win))
+                    elif re.match(r"^[a-zA-Z]:([\\/]|$)", rid_raw):
+                        drv = rid_raw[:2] + "\\"
+                        rel_win = rel_raw.replace("/", "\\").lstrip("\\/")
+                        fullp = os.path.normpath(os.path.join(drv, rel_win))
+                    elif re.match(r"^[a-zA-Z]:[\\/]", rel_raw.replace("/", "\\")):
+                        fullp = os.path.normpath(rel_raw.replace("/", "\\"))
                     if not fullp:
                         continue
-                    if fn and os.path.basename(fullp).lower() != fn.strip().lower():
-                        fullp = os.path.join(fullp, fn.strip())
-                    p = Path(fullp)
-                    if allowed_exts and p.suffix.lower() not in allowed_exts:
-                        continue
-                    dkey = _norm_dir_key(str(p.parent))
+
+                    if is_posix:
+                        fn_clean = (fn or "").strip()
+                        if fn_clean and posixpath.basename(fullp).lower() != fn_clean.lower():
+                            fullp = posixpath.join(fullp, fn_clean)
+                        pp = PurePosixPath(fullp)
+                        if allowed_exts and pp.suffix.lower() not in allowed_exts:
+                            continue
+                        dkey = _norm_dir_key(str(pp.parent))
+                        stem_low = pp.stem.lower()
+                    else:
+                        if fn and os.path.basename(fullp).lower() != fn.strip().lower():
+                            fullp = os.path.join(fullp, fn.strip())
+                        p = Path(fullp)
+                        if allowed_exts and p.suffix.lower() not in allowed_exts:
+                            continue
+                        dkey = _norm_dir_key(str(p.parent))
+                        stem_low = p.stem.lower()
+
                     if scope_norms and not _dir_in_scopes(dkey, scope_norms):
                         continue
-                    key = (dkey, p.stem.lower())
+                    key = (dkey, stem_low)
                     ratings[key] = merge_rating_pair(ratings.get(key), int(lv or 0), int(fl or 0))
             finally:
                 con.close()
@@ -522,6 +578,7 @@ def read_luminar_ratings(
             if not fn:
                 continue
             drv = ""
+            is_posix_drv = False
             if vinfo:
                 s_up = vinfo.strip()
                 if s_up.startswith("{"):
@@ -531,18 +588,33 @@ def read_luminar_ratings(
                             drv = serial_to_drive[vsn]
                     except Exception:
                         pass
+                elif s_up.startswith("/") and not s_up.startswith("//"):
+                    drv = s_up
+                    is_posix_drv = True
                 elif re.match(r"^[a-zA-Z]:([\\/]|$)", s_up):
                     drv = s_up[:2] + "\\"
-            if not drv and vguid and re.match(r"^[a-zA-Z]:([\\/]|$)", vguid.strip()):
-                drv = vguid.strip()[:2] + "\\"
+            if not drv and vguid:
+                vg = vguid.strip()
+                if vg.startswith("/") and not vg.startswith("//"):
+                    drv = vg
+                    is_posix_drv = True
+                elif re.match(r"^[a-zA-Z]:([\\/]|$)", vg):
+                    drv = vg[:2] + "\\"
 
-            pclean = (ppath or "").strip().replace("/", "\\")
-            if drv:
-                full_dir = os.path.normpath(os.path.join(drv, pclean.lstrip("\\/")))
-            elif re.match(r"^[a-zA-Z]:[\\/]", pclean):
-                full_dir = os.path.normpath(pclean)
+            pp_raw = (ppath or "").strip()
+            if is_posix_drv or (pp_raw.startswith("/") and not pp_raw.startswith("//")):
+                pclean_posix = pp_raw.replace("\\", "/")
+                full_dir = posixpath.normpath(
+                    posixpath.join(drv, pclean_posix.lstrip("/")) if drv else pclean_posix
+                )
             else:
-                continue
+                pclean = pp_raw.replace("/", "\\")
+                if drv:
+                    full_dir = os.path.normpath(os.path.join(drv, pclean.lstrip("\\/")))
+                elif re.match(r"^[a-zA-Z]:[\\/]", pclean):
+                    full_dir = os.path.normpath(pclean)
+                else:
+                    continue
 
             ext = Path(fn.strip()).suffix.lower()
             if allowed_exts and ext not in allowed_exts:

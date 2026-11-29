@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -16,10 +19,32 @@ from unittest import mock
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.exif_scanner import _apply_burst_folding, scan_libraries
-from src.exiftool_setup import resolve_exiftool
+import lens_note
+from src.app_paths import (
+    get_aliases_path,
+    get_app_data_dir,
+    get_cache_path,
+    get_config_path,
+    get_output_dir,
+    get_resource_dir,
+    get_template_path,
+    get_tools_search_dirs,
+    get_user_tools_dir,
+    is_frozen,
+)
+from src.exif_scanner import _apply_burst_folding, _run_exiftool_batch, scan_libraries
+from src.exiftool_setup import install_exiftool, resolve_exiftool
 from src.gear_normalizer import GearNormalizer
+from src.gui_qt import (
+    find_latest_report,
+    format_gui_summary,
+    launch_qt_gui,
+    merge_dropped_folders,
+    parse_exclude_text,
+)
 from src.rating_sources import (
+    _norm_dir_key,
+    discover_pixcake_dbs,
     read_capture_one_ratings,
     read_lightroom_ratings,
     read_luminar_ratings,
@@ -229,10 +254,15 @@ class TestRatingSources(unittest.TestCase):
                 CREATE TABLE images (project_id INTEGER, root_path_id TEXT, relative_path TEXT, name TEXT, level INTEGER, flag_mark INTEGER, is_del INTEGER);
             """)
             drv = photo_dir.drive
-            rel = str(photo_dir)[len(drv):]
+            if drv:
+                pp_root = drv + "\\"
+                pp_rel = str(photo_dir)[len(drv):]
+            else:
+                pp_root = "/"
+                pp_rel = str(photo_dir).lstrip("/")
             con.execute("INSERT INTO projects VALUES (1, 0)")
-            con.execute("INSERT INTO images VALUES (1, ?, ?, 'DSC00007.ARW', 2, 1, 0)", (drv + "\\", rel))
-            con.execute("INSERT INTO images VALUES (1, ?, ?, 'DSC00008.ARW', 5, 1, 1)", (drv + "\\", rel))
+            con.execute("INSERT INTO images VALUES (1, ?, ?, 'DSC00007.ARW', 2, 1, 0)", (pp_root, pp_rel))
+            con.execute("INSERT INTO images VALUES (1, ?, ?, 'DSC00008.ARW', 5, 1, 1)", (pp_root, pp_rel))
             con.commit()
             con.close()
 
@@ -249,8 +279,8 @@ class TestRatingSources(unittest.TestCase):
                 CREATE TABLE paths_images (_key_id_int_64 INTEGER, _val_id_int_64 INTEGER);
                 CREATE TABLE image_user_attributes (_out_id_int_64 INTEGER, rating INTEGER, marker INTEGER, marked_to_delete_bool INTEGER, trash_bool INTEGER);
             """)
-            con.execute("INSERT INTO volumes VALUES (1, ?, '')", (drv + "\\",))
-            con.execute("INSERT INTO paths VALUES (1, 1, ?)", (rel.lstrip("\\/"),))
+            con.execute("INSERT INTO volumes VALUES (1, ?, '')", (pp_root,))
+            con.execute("INSERT INTO paths VALUES (1, 1, ?)", (pp_rel.lstrip("\\/"),))
             con.execute("INSERT INTO images VALUES (1, 'DSC00009.JPG', 0)")
             con.execute("INSERT INTO images VALUES (2, 'DSC00010.JPG', 0)")
             con.execute("INSERT INTO paths_images VALUES (1, 1), (1, 2)")
@@ -262,6 +292,108 @@ class TestRatingSources(unittest.TestCase):
             lum_map = read_luminar_ratings(lum_db, allowed_exts={".jpg"})
             self.assertEqual(lum_map[(dnorm, "dsc00009")], (4, 1))
             self.assertNotIn((dnorm, "dsc00010"), lum_map)
+
+    def test_macos_capture_one_zmacroot_and_pixcake_app_support(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            # 1. Capture One macOS catalog with ZMACROOT only
+            c1_mac_db = td / "mac.cocatalogdb"
+            con = sqlite3.connect(c1_mac_db)
+            con.executescript("""
+                CREATE TABLE ZPATHLOCATION (Z_PK INTEGER PRIMARY KEY, ZMACROOT TEXT, ZRELATIVEPATH TEXT);
+                CREATE TABLE ZIMAGE (Z_PK INTEGER PRIMARY KEY, ZIMAGELOCATION INTEGER, ZIMAGEFILENAME TEXT, ZISTRASHED INTEGER);
+                CREATE TABLE ZVARIANT (Z_PK INTEGER PRIMARY KEY, ZIMAGE INTEGER);
+                CREATE TABLE ZVARIANTLAYER (Z_PK INTEGER PRIMARY KEY, ZVARIANT INTEGER);
+                CREATE TABLE ZVARIANTMETADATA (Z_PK INTEGER PRIMARY KEY, ZLAYER INTEGER, ZBASIC_RATING INTEGER);
+            """)
+            con.execute("INSERT INTO ZPATHLOCATION VALUES (1, '/Users/alice/Photos/2026', '2026-05-01')")
+            con.execute("INSERT INTO ZIMAGE VALUES (1, 1, 'DSC00003.ARW', 0)")
+            con.execute("INSERT INTO ZVARIANT VALUES (1, 1)")
+            con.execute("INSERT INTO ZVARIANTLAYER VALUES (1, 1)")
+            con.execute("INSERT INTO ZVARIANTMETADATA VALUES (1, 1, 5)")
+            con.commit()
+            con.close()
+
+            c1_map = read_capture_one_ratings(c1_mac_db, allowed_exts={".arw"})
+            self.assertEqual(c1_map[(_norm_dir_key("/Users/alice/Photos/2026/2026-05-01"), "dsc00003")], (5, 0))
+
+            # 2. macOS PixCake ~/Library/Application Support discovery
+            home = td / "mac_home"
+            px_db = home / "Library" / "Application Support" / "PixCake-qt_pro" / "db" / "proj1" / "project.db"
+            px_db.parent.mkdir(parents=True)
+            px_db.write_bytes(b"sqlite")
+            with (
+                mock.patch.object(sys, "platform", "darwin"),
+                mock.patch("pathlib.Path.home", return_value=home),
+                mock.patch.dict(os.environ, {"APPDATA": "", "LOCALAPPDATA": ""}),
+            ):
+                found = discover_pixcake_dbs()
+                self.assertIn(px_db.resolve(), found)
+
+            # 3. POSIX paths in PixPretty and Luminar Neo (works regardless of host OS)
+            pp_db = td / "pp_posix.db"
+            con = sqlite3.connect(pp_db)
+            con.executescript("""
+                CREATE TABLE projects (project_id INTEGER PRIMARY KEY, del_states INTEGER);
+                CREATE TABLE images (project_id INTEGER, root_path_id TEXT, relative_path TEXT, name TEXT, level INTEGER, flag_mark INTEGER, is_del INTEGER);
+            """)
+            con.execute("INSERT INTO projects VALUES (1, 0)")
+            con.execute("INSERT INTO images VALUES (1, '/Volumes/SSD/2026', '2026-05-01', 'DSC00007.ARW', 3, 1, 0)")
+            con.commit()
+            con.close()
+            pp_map = read_pixpretty_ratings([pp_db], allowed_exts={".arw"})
+            self.assertEqual(pp_map[(_norm_dir_key("/Volumes/SSD/2026/2026-05-01"), "dsc00007")], (3, 1))
+
+            lum_db = td / "lum_posix.luminarneo"
+            con = sqlite3.connect(lum_db)
+            con.executescript("""
+                CREATE TABLE volumes (_id_int_64 INTEGER PRIMARY KEY, info_wide_ch TEXT, guid_wide_ch TEXT);
+                CREATE TABLE paths (_id_int_64 INTEGER PRIMARY KEY, volume_id_int_64 INTEGER, path_wide_ch TEXT);
+                CREATE TABLE images (_id_int_64 INTEGER PRIMARY KEY, path_wide_ch TEXT, marked_to_delete_bool INTEGER);
+                CREATE TABLE paths_images (_key_id_int_64 INTEGER, _val_id_int_64 INTEGER);
+                CREATE TABLE image_user_attributes (_out_id_int_64 INTEGER, rating INTEGER, marker INTEGER, marked_to_delete_bool INTEGER, trash_bool INTEGER);
+            """)
+            con.execute("INSERT INTO volumes VALUES (1, '/Volumes/SSD/2026', '')")
+            con.execute("INSERT INTO paths VALUES (1, 1, '2026-05-01')")
+            con.execute("INSERT INTO images VALUES (1, 'DSC00009.JPG', 0)")
+            con.execute("INSERT INTO paths_images VALUES (1, 1)")
+            con.execute("INSERT INTO image_user_attributes VALUES (1, 4, 0, 0, 0)")
+            con.commit()
+            con.close()
+            lum_map = read_luminar_ratings(lum_db, allowed_exts={".jpg"})
+            self.assertEqual(lum_map[(_norm_dir_key("/Volumes/SSD/2026/2026-05-01"), "dsc00009")], (4, 0))
+
+    def test_capture_one_dual_columns_respect_host_platform(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            c1_dual = td / "dual.cocatalogdb"
+            win_root = str((td / "WinPhotos").resolve())
+            con = sqlite3.connect(c1_dual)
+            con.executescript("""
+                CREATE TABLE ZPATHLOCATION (Z_PK INTEGER PRIMARY KEY, ZWINROOT TEXT, ZMACROOT TEXT, ZRELATIVEPATH TEXT);
+                CREATE TABLE ZIMAGE (Z_PK INTEGER PRIMARY KEY, ZIMAGELOCATION INTEGER, ZIMAGEFILENAME TEXT, ZISTRASHED INTEGER);
+                CREATE TABLE ZVARIANT (Z_PK INTEGER PRIMARY KEY, ZIMAGE INTEGER);
+                CREATE TABLE ZVARIANTLAYER (Z_PK INTEGER PRIMARY KEY, ZVARIANT INTEGER);
+                CREATE TABLE ZVARIANTMETADATA (Z_PK INTEGER PRIMARY KEY, ZLAYER INTEGER, ZBASIC_RATING INTEGER);
+            """)
+            con.execute(
+                "INSERT INTO ZPATHLOCATION VALUES (1, ?, '/Users/alice/MacPhotos', '2026-05-01')",
+                (win_root,),
+            )
+            con.execute("INSERT INTO ZIMAGE VALUES (1, 1, 'DSC00003.ARW', 0)")
+            con.execute("INSERT INTO ZVARIANT VALUES (1, 1)")
+            con.execute("INSERT INTO ZVARIANTLAYER VALUES (1, 1)")
+            con.execute("INSERT INTO ZVARIANTMETADATA VALUES (1, 1, 5)")
+            con.commit()
+            con.close()
+
+            with mock.patch.object(sys, "platform", "win32"):
+                win_map = read_capture_one_ratings(c1_dual, allowed_exts={".arw"})
+                self.assertIn((_norm_dir_key(os.path.join(win_root, "2026-05-01")), "dsc00003"), win_map)
+
+            with mock.patch.object(sys, "platform", "darwin"):
+                mac_map = read_capture_one_ratings(c1_dual, allowed_exts={".arw"})
+                self.assertIn((_norm_dir_key("/Users/alice/MacPhotos/2026-05-01"), "dsc00003"), mac_map)
 
 
 class TestScannerAndReport(unittest.TestCase):
@@ -421,6 +553,489 @@ class TestScannerAndReport(unittest.TestCase):
             payload = build_report_payload(ds)
             self.assertEqual(len(payload["rows"]), 2)
             self.assertEqual(len(payload["rows"][0]), 14)
+
+
+class TestAppPaths(unittest.TestCase):
+    def test_source_mode_uses_project_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with mock.patch.object(sys, "frozen", False, create=True):
+                self.assertFalse(is_frozen())
+                self.assertEqual(get_resource_dir(root), root.resolve())
+                self.assertEqual(get_app_data_dir(root), root.resolve())
+                self.assertEqual(get_output_dir(root), (root / "output").resolve())
+                self.assertEqual(get_config_path(root), (root / "config.local.json").resolve())
+                self.assertEqual(get_cache_path(root), (root / "cache" / "exif_cache.json").resolve())
+                self.assertEqual(get_aliases_path(root), (root / "gear_aliases.json").resolve())
+                self.assertEqual(get_template_path(root), (root / "templates" / "report_template.html").resolve())
+                self.assertEqual(get_user_tools_dir(root), (root / "tools").resolve())
+
+    def test_frozen_mode_separates_bundle_from_writable_user_dirs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            bundle = td / "bundle"
+            exe_dir = td / "LensNote.app" / "Contents" / "MacOS"
+            res_tools = td / "LensNote.app" / "Contents" / "Resources" / "tools"
+            home = td / "home"
+            (home / "Documents").mkdir(parents=True)
+            exe_dir.mkdir(parents=True)
+            res_tools.mkdir(parents=True)
+
+            with (
+                mock.patch.object(sys, "frozen", True, create=True),
+                mock.patch.object(sys, "_MEIPASS", str(bundle), create=True),
+                mock.patch.object(sys, "executable", str(exe_dir / "LensNote")),
+                mock.patch.object(sys, "platform", "darwin"),
+                mock.patch("pathlib.Path.home", return_value=home),
+            ):
+                self.assertTrue(is_frozen())
+                self.assertEqual(get_resource_dir(), bundle.resolve())
+                self.assertEqual(
+                    get_app_data_dir(),
+                    (home / "Library" / "Application Support" / "lens-note").resolve(),
+                )
+                self.assertEqual(get_output_dir(), (home / "Documents" / "lens-note").resolve())
+                tools_dirs = get_tools_search_dirs()
+                self.assertIn(res_tools.resolve(), tools_dirs)
+                self.assertIn((bundle / "tools").resolve(), tools_dirs)
+
+    def test_frozen_windows_and_linux_user_data_dirs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            local_app = td / "LocalAppData"
+            xdg_data = td / "xdg_data"
+            home = td / "home"
+            (home / "Documents").mkdir(parents=True)
+            exe_path = td / "dist" / "LensNote.exe"
+            exe_path.parent.mkdir(parents=True)
+
+            with (
+                mock.patch.object(sys, "frozen", True, create=True),
+                mock.patch.object(sys, "_MEIPASS", str(td / "_internal"), create=True),
+                mock.patch.object(sys, "executable", str(exe_path)),
+                mock.patch.object(sys, "platform", "win32"),
+                mock.patch.dict(os.environ, {"LOCALAPPDATA": str(local_app)}),
+                mock.patch("pathlib.Path.home", return_value=home),
+            ):
+                self.assertEqual(get_app_data_dir(), (local_app / "lens-note").resolve())
+                self.assertEqual(get_user_tools_dir(), (local_app / "lens-note" / "tools").resolve())
+                self.assertEqual(get_output_dir(), (home / "Documents" / "lens-note").resolve())
+
+            with (
+                mock.patch.object(sys, "frozen", True, create=True),
+                mock.patch.object(sys, "_MEIPASS", str(td / "_internal"), create=True),
+                mock.patch.object(sys, "executable", str(td / "dist" / "LensNote")),
+                mock.patch.object(sys, "platform", "linux"),
+                mock.patch.dict(os.environ, {"XDG_DATA_HOME": str(xdg_data)}),
+                mock.patch("pathlib.Path.home", return_value=home),
+            ):
+                self.assertEqual(get_app_data_dir(), (xdg_data / "lens-note").resolve())
+
+
+class TestCrossPlatformExifToolAndProgress(unittest.TestCase):
+    def test_resolve_exiftool_checks_frozen_resources_and_homebrew(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            exe_dir = td / "LensNote.app" / "Contents" / "MacOS"
+            res_tools = td / "LensNote.app" / "Contents" / "Resources" / "tools"
+            exe_dir.mkdir(parents=True)
+            res_tools.mkdir(parents=True)
+            bundled_et = res_tools / "exiftool"
+            bundled_et.write_text("#!/usr/bin/env perl\n", encoding="utf-8")
+
+            with (
+                mock.patch.object(sys, "frozen", True, create=True),
+                mock.patch.object(sys, "_MEIPASS", str(td / "bundle"), create=True),
+                mock.patch.object(sys, "executable", str(exe_dir / "LensNote")),
+                mock.patch.object(sys, "platform", "darwin"),
+            ):
+                resolved = resolve_exiftool(project_root=td / "empty_proj")
+                self.assertEqual(resolved, str(bundled_et.resolve()))
+
+            # Also verify Homebrew fallback path when no local/bundled ExifTool exists
+            with (
+                mock.patch.object(sys, "frozen", False, create=True),
+                mock.patch.object(sys, "platform", "darwin"),
+                mock.patch("src.exiftool_setup.shutil.which", return_value=None),
+                mock.patch("src.exiftool_setup.SIBLING_TOOLKIT_EXIFTOOL", td / "nonexistent"),
+                mock.patch("pathlib.Path.home", return_value=td / "nohome"),
+            ):
+                orig_is_file = Path.is_file
+
+                def fake_is_file(self_p: Path) -> bool:
+                    if str(self_p).replace("\\", "/") == "/opt/homebrew/bin/exiftool":
+                        return True
+                    return orig_is_file(self_p)
+
+                with mock.patch("pathlib.Path.is_file", fake_is_file):
+                    hb = resolve_exiftool(project_root=td / "empty_proj")
+                    self.assertIsNotNone(hb)
+                    self.assertIn("homebrew", hb.replace("\\", "/"))
+
+    def test_install_exiftool_posix_targz_archive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            tar_path = td / "Image-ExifTool-13.00.tar.gz"
+            src_root = td / "src_tar" / "Image-ExifTool-13.00"
+            (src_root / "lib" / "Image").mkdir(parents=True)
+            (src_root / "exiftool").write_text("#!/usr/bin/env perl\nprint '13.00';\n", encoding="utf-8")
+            (src_root / "lib" / "Image" / "ExifTool.pm").write_text("package Image::ExifTool;\n1;\n", encoding="utf-8")
+            with tarfile.open(tar_path, "w:gz") as tf:
+                tf.add(src_root, arcname="Image-ExifTool-13.00")
+
+            target_dir = td / "out_tools"
+            logs: list[str] = []
+            fake_proc = mock.Mock(returncode=0, stdout="13.00\n", stderr="")
+            with (
+                mock.patch.object(sys, "platform", "darwin"),
+                mock.patch("src.exiftool_setup.os.chmod") as m_chmod,
+                mock.patch("src.exiftool_setup.subprocess.run", return_value=fake_proc),
+            ):
+                installed = install_exiftool(
+                    target_dir=target_dir,
+                    zip_path=str(tar_path),
+                    lang="en",
+                    progress_callback=logs.append,
+                )
+
+            self.assertEqual(installed, str((target_dir / "exiftool").resolve()))
+            self.assertTrue((target_dir / "exiftool").is_file())
+            self.assertTrue((target_dir / "lib" / "Image" / "ExifTool.pm").is_file())
+            m_chmod.assert_any_call(target_dir / "exiftool", 0o755)
+            self.assertTrue(any("13.00" in msg for msg in logs))
+
+    def test_install_exiftool_fails_when_ver_check_nonzero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            tar_path = td / "Image-ExifTool-13.00.tar.gz"
+            src_root = td / "src_tar" / "Image-ExifTool-13.00"
+            (src_root / "lib" / "Image").mkdir(parents=True)
+            (src_root / "exiftool").write_text("#!/usr/bin/env perl\n", encoding="utf-8")
+            (src_root / "lib" / "Image" / "ExifTool.pm").write_text("package Image::ExifTool;\n1;\n", encoding="utf-8")
+            with tarfile.open(tar_path, "w:gz") as tf:
+                tf.add(src_root, arcname="Image-ExifTool-13.00")
+
+            target_dir = td / "out_tools"
+            fake_proc = mock.Mock(returncode=127, stdout="", stderr="perl: not found")
+            with (
+                mock.patch.object(sys, "platform", "linux"),
+                mock.patch("src.exiftool_setup.os.chmod"),
+                mock.patch("src.exiftool_setup.subprocess.run", return_value=fake_proc),
+            ):
+                installed = install_exiftool(target_dir=target_dir, zip_path=str(tar_path), lang="en")
+            self.assertIsNone(installed)
+
+    def test_windows_subprocess_uses_create_no_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            img = Path(tmp) / "a.jpg"
+            img.write_bytes(b"jpg")
+            fake_proc = mock.Mock(returncode=0, stdout="[]")
+            with (
+                mock.patch.object(sys, "platform", "win32"),
+                mock.patch("src.exif_scanner.subprocess.CREATE_NO_WINDOW", 0x08000000, create=True),
+                mock.patch("src.exif_scanner.subprocess.run", return_value=fake_proc) as m_run,
+            ):
+                _run_exiftool_batch("exiftool.exe", [str(img)])
+            self.assertEqual(m_run.call_count, 1)
+            self.assertEqual(m_run.call_args.kwargs.get("creationflags"), 0x08000000)
+
+    def test_scan_libraries_emits_progress_callbacks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            root = td / "2026"
+            (root / "Trip").mkdir(parents=True)
+            (root / "Trip" / "IMG_0001.JPG").write_bytes(b"jpg")
+            (root / "Trip" / "IMG_0002.JPG").write_bytes(b"jpg")
+
+            def fake_batch(_et, paths):
+                return [
+                    {
+                        "ft": "JPEG",
+                        "mk": "Sony",
+                        "md": "ILCE-6700",
+                        "lm": "FE 35mm F1.8",
+                        "fl": 35.0,
+                        "fl35": 52.0,
+                        "dt": "2026-06-01",
+                        "hr": 10,
+                        "ts": 1780279200.0 + i,
+                        "sub": 0,
+                        "dm": "single",
+                        "sq": 0,
+                        "bu": "",
+                        "rt": 4 if i == 0 else 0,
+                        "pk": 0,
+                    }
+                    for i, _ in enumerate(paths)
+                ]
+
+            events: list[dict] = []
+            norm = GearNormalizer(PROJECT_ROOT / "gear_aliases.json")
+            with mock.patch("src.exif_scanner._run_exiftool_batch", side_effect=fake_batch):
+                scan_libraries(
+                    photo_roots=[root],
+                    exiftool_path="exiftool",
+                    normalizer=norm,
+                    use_cache=False,
+                    use_db=False,
+                    lang="en",
+                    progress_callback=events.append,
+                )
+
+            stages = [e["stage"] for e in events]
+            self.assertIn("walk_start", stages)
+            self.assertIn("walk_done", stages)
+            self.assertIn("cache_hit", stages)
+            self.assertIn("exif_progress", stages)
+            self.assertEqual(stages[-1], "done")
+            ex_ev = [e for e in events if e["stage"] == "exif_progress"][-1]
+            self.assertEqual(ex_ev["done"], 2)
+            self.assertEqual(ex_ev["total"], 2)
+
+
+class TestGuiHelpers(unittest.TestCase):
+    def test_merge_dropped_folders_dedups_and_ignores_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            d1 = td / "2025"
+            d2 = td / "2026"
+            f1 = td / "note.txt"
+            missing = td / "does_not_exist"
+            d1.mkdir()
+            d2.mkdir()
+            f1.write_text("hi", encoding="utf-8")
+
+            existing = [str(d1.resolve())]
+            merged, added, skipped = merge_dropped_folders(
+                existing,
+                [str(d1), str(d2), str(f1), str(missing), str(d2)],
+            )
+            self.assertEqual(added, 1)
+            self.assertEqual(skipped, 4)
+            self.assertEqual(merged, [str(d1.resolve()), str(d2.resolve())])
+
+    def test_parse_exclude_text_and_latest_report(self):
+        self.assertEqual(parse_exclude_text("backups, clip，Cache , "), ["backups", "clip", "Cache"])
+        self.assertEqual(parse_exclude_text(""), [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            out_dir = td / "output"
+            out_dir.mkdir()
+            r25 = td / "2025"
+            r26 = td / "2026"
+            r25.mkdir()
+            r26.mkdir()
+
+            other = out_dir / "old_lens-note.html"
+            exact = out_dir / "2025_2026_lens-note.html"
+            other.write_text("<html>old</html>", encoding="utf-8")
+            exact.write_text("<html>exact</html>", encoding="utf-8")
+            os.utime(exact, (1000, 1000))
+            os.utime(other, (2000, 2000))
+
+            self.assertEqual(find_latest_report(out_dir, [r25, r26]), exact)
+            exact.unlink()
+            self.assertEqual(find_latest_report(out_dir, [r25, r26]), other)
+
+    def test_format_gui_summary_zh_and_en(self):
+        health = {
+            "logical_photos": 120,
+            "deduped_pairs": 45,
+            "rated_photos": 30,
+            "elapsed_sec": 1.25,
+        }
+        out_p = Path("output/2026_lens-note.html")
+        zh_text = format_gui_summary(health, out_p, "zh")
+        en_text = format_gui_summary(health, out_p, "en")
+        self.assertIn("120", zh_text)
+        self.assertIn("45", zh_text)
+        self.assertIn("25.0%", zh_text)
+        self.assertIn("2026_lens-note.html", zh_text)
+        self.assertIn("120", en_text)
+        self.assertIn("25.0%", en_text)
+        self.assertIn("2026_lens-note.html", en_text)
+
+    def test_gui_import_guard_when_pyside6_missing(self):
+        import builtins
+
+        real_import = builtins.__import__
+
+        def fake_import(name, globals=None, locals=None, fromlist=(), level=0):
+            if name == "PySide6" or name.startswith("PySide6."):
+                raise ImportError("PySide6 not installed")
+            return real_import(name, globals, locals, fromlist, level)
+
+        with mock.patch("builtins.__import__", side_effect=fake_import):
+            with self.assertRaises(ImportError):
+                launch_qt_gui()
+
+    def test_install_worker_emits_empty_on_exception(self):
+        from src.gui_qt import run_install_exiftool_task
+
+        logs: list[str] = []
+        done_vals: list[str] = []
+
+        def boom_install(**_kwargs):
+            raise PermissionError("read-only tools directory")
+
+        run_install_exiftool_task(
+            install_fn=boom_install,
+            target_dir=Path("tools"),
+            lang="en",
+            on_log=logs.append,
+            on_done=done_vals.append,
+        )
+        self.assertEqual(done_vals, [""])
+        self.assertTrue(any("read-only" in msg for msg in logs))
+
+    def test_qt_main_window_offscreen(self):
+        try:
+            import PySide6  # noqa: F401
+        except ImportError:
+            self.skipTest("PySide6 not installed in test environment")
+
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            p1 = td / "2026"
+            p1.mkdir()
+            from PySide6.QtWidgets import QApplication
+            from src.gui_qt import LensNoteMainWindow
+
+            app = QApplication.instance() or QApplication([])
+            win = LensNoteMainWindow(
+                initial_roots=[str(p1)],
+                project_root=td,
+                config_loader=lambda: {"PhotoRoots": [], "ExcludeFolders": ["tmp"], "Lang": "zh"},
+                config_saver=lambda *_: None,
+            )
+            self.assertEqual(win.photo_roots, [str(p1.resolve())])
+            win.toggle_language()
+            self.assertEqual(win.lang, "en")
+            win.close()
+            app.processEvents()
+
+
+class TestEntrypointAndSmoke(unittest.TestCase):
+    def test_ensure_stdio_handles_none_streams(self):
+        with mock.patch.object(sys, "stdout", None), mock.patch.object(sys, "stderr", None):
+            lens_note._ensure_stdio()
+            print("windowed-safe-output")
+            for stream in (sys.stdout, sys.stderr):
+                if stream is not None and stream.name == os.devnull:
+                    stream.close()
+
+    def test_smoke_test_writes_status_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out_json = Path(tmp) / "smoke.json"
+            fake_proc = mock.Mock(returncode=0, stdout="13.00\n", stderr="")
+            with (
+                mock.patch("lens_note.resolve_exiftool", return_value="exiftool"),
+                mock.patch("lens_note.subprocess.run", return_value=fake_proc),
+            ):
+                rc = lens_note.main(["--smoke-test", str(out_json)])
+            self.assertEqual(rc, 0)
+            payload = json.loads(out_json.read_text(encoding="utf-8"))
+            self.assertTrue(payload["template_exists"])
+            self.assertTrue(payload["aliases_exists"])
+            self.assertTrue(payload["exiftool_ok"])
+            self.assertEqual(payload["exiftool_version"], "13.00")
+            self.assertIn("version", payload)
+
+    def test_main_routes_frozen_positional_dirs_to_gui_and_source_to_cli(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            photo_dir = Path(tmp) / "2026"
+            photo_dir.mkdir()
+
+            with (
+                mock.patch("lens_note.is_frozen", return_value=True),
+                mock.patch("lens_note.launch_qt_gui", return_value=0) as m_gui,
+                mock.patch("lens_note.run_build") as m_build,
+            ):
+                rc = lens_note.main([str(photo_dir)])
+            self.assertEqual(rc, 0)
+            m_gui.assert_called_once()
+            self.assertEqual(m_gui.call_args.kwargs.get("initial_roots"), [str(photo_dir)])
+            m_build.assert_not_called()
+
+            with (
+                mock.patch("lens_note.is_frozen", return_value=False),
+                mock.patch("lens_note.interactive_menu", return_value=0) as m_cli,
+            ):
+                rc_cli = lens_note.main(["--cli"])
+            self.assertEqual(rc_cli, 0)
+            m_cli.assert_called_once()
+
+            with (
+                mock.patch("lens_note.is_frozen", return_value=False),
+                mock.patch("lens_note.launch_qt_gui", side_effect=ImportError("no PySide6")),
+                mock.patch("lens_note.interactive_menu", return_value=0) as m_cli_fb,
+            ):
+                rc_fb = lens_note.main([])
+            self.assertEqual(rc_fb, 0)
+            m_cli_fb.assert_called_once()
+
+
+class TestPackagingSpec(unittest.TestCase):
+    def test_pyinstaller_spec_excludes_heavy_qt_and_bundles_assets(self):
+        spec_path = PROJECT_ROOT / "packaging" / "lens_note.spec"
+        self.assertTrue(spec_path.is_file(), "packaging/lens_note.spec missing")
+        spec_text = spec_path.read_text(encoding="utf-8")
+        self.assertIn("report_template.html", spec_text)
+        self.assertIn("gear_aliases.json", spec_text)
+        for mod in (
+            "PySide6.QtWebEngineCore",
+            "PySide6.QtWebEngineWidgets",
+            "PySide6.QtQuick",
+            "PySide6.QtMultimedia",
+            "tkinter",
+        ):
+            self.assertIn(mod, spec_text)
+
+    def test_build_release_archive_names_and_exiftool_staging(self):
+        from packaging.build_release import format_archive_name, stage_exiftool_tools
+
+        self.assertEqual(format_archive_name("v1.1.0", "win32"), "lens-note-v1.1.0-windows-x64.zip")
+        self.assertEqual(format_archive_name("v1.1.0", "darwin"), "lens-note-v1.1.0-macos-arm64.zip")
+        self.assertEqual(format_archive_name("v1.1.0", "linux"), "lens-note-v1.1.0-linux-x64.tar.gz")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            tar_path = td / "Image-ExifTool-13.00.tar.gz"
+            src_root = td / "src_tar" / "Image-ExifTool-13.00"
+            (src_root / "lib" / "Image").mkdir(parents=True)
+            (src_root / "exiftool").write_text("#!/usr/bin/env perl\nprint '13.00';\n", encoding="utf-8")
+            (src_root / "lib" / "Image" / "ExifTool.pm").write_text("package Image::ExifTool;\n1;\n", encoding="utf-8")
+            with tarfile.open(tar_path, "w:gz") as tf:
+                tf.add(src_root, arcname="Image-ExifTool-13.00")
+
+            tools_dir = td / "staged_tools"
+            fake_proc = mock.Mock(returncode=0, stdout="13.00\n", stderr="")
+            with (
+                mock.patch.object(sys, "platform", "darwin"),
+                mock.patch("src.exiftool_setup.os.chmod"),
+                mock.patch("src.exiftool_setup.subprocess.run", return_value=fake_proc),
+            ):
+                resolved = stage_exiftool_tools(tools_dir, archive_path=str(tar_path))
+            self.assertIsNotNone(resolved)
+            self.assertTrue((tools_dir / "exiftool").is_file())
+            self.assertTrue((tools_dir / "lib" / "Image" / "ExifTool.pm").is_file())
+
+    def test_release_workflow_contains_matrix_and_smoke_test(self):
+        wf_path = PROJECT_ROOT / ".github" / "workflows" / "release.yml"
+        self.assertTrue(wf_path.is_file(), ".github/workflows/release.yml missing")
+        wf_text = wf_path.read_text(encoding="utf-8")
+        for token in (
+            "windows-latest",
+            "macos-latest",
+            "ubuntu-latest",
+            "build_release.py",
+            "SHA256SUMS.txt",
+            "softprops/action-gh-release",
+            "unittest discover",
+        ):
+            self.assertIn(token, wf_text)
 
 
 if __name__ == "__main__":
