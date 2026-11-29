@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -18,6 +19,7 @@ from unittest import mock
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
+import lens_note
 from src.app_paths import (
     get_aliases_path,
     get_app_data_dir,
@@ -841,6 +843,66 @@ class TestGuiHelpers(unittest.TestCase):
             self.assertEqual(win.lang, "en")
             win.close()
             app.processEvents()
+
+
+class TestEntrypointAndSmoke(unittest.TestCase):
+    def test_ensure_stdio_handles_none_streams(self):
+        with mock.patch.object(sys, "stdout", None), mock.patch.object(sys, "stderr", None):
+            lens_note._ensure_stdio()
+            print("windowed-safe-output")
+            for stream in (sys.stdout, sys.stderr):
+                if stream is not None and stream.name == os.devnull:
+                    stream.close()
+
+    def test_smoke_test_writes_status_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out_json = Path(tmp) / "smoke.json"
+            fake_proc = mock.Mock(returncode=0, stdout="13.00\n", stderr="")
+            with (
+                mock.patch("lens_note.resolve_exiftool", return_value="exiftool"),
+                mock.patch("lens_note.subprocess.run", return_value=fake_proc),
+            ):
+                rc = lens_note.main(["--smoke-test", str(out_json)])
+            self.assertEqual(rc, 0)
+            payload = json.loads(out_json.read_text(encoding="utf-8"))
+            self.assertTrue(payload["template_exists"])
+            self.assertTrue(payload["aliases_exists"])
+            self.assertTrue(payload["exiftool_ok"])
+            self.assertEqual(payload["exiftool_version"], "13.00")
+            self.assertIn("version", payload)
+
+    def test_main_routes_frozen_positional_dirs_to_gui_and_source_to_cli(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            photo_dir = Path(tmp) / "2026"
+            photo_dir.mkdir()
+
+            with (
+                mock.patch("lens_note.is_frozen", return_value=True),
+                mock.patch("lens_note.launch_qt_gui", return_value=0) as m_gui,
+                mock.patch("lens_note.run_build") as m_build,
+            ):
+                rc = lens_note.main([str(photo_dir)])
+            self.assertEqual(rc, 0)
+            m_gui.assert_called_once()
+            self.assertEqual(m_gui.call_args.kwargs.get("initial_roots"), [str(photo_dir)])
+            m_build.assert_not_called()
+
+            with (
+                mock.patch("lens_note.is_frozen", return_value=False),
+                mock.patch("lens_note.interactive_menu", return_value=0) as m_cli,
+            ):
+                rc_cli = lens_note.main(["--cli"])
+            self.assertEqual(rc_cli, 0)
+            m_cli.assert_called_once()
+
+            with (
+                mock.patch("lens_note.is_frozen", return_value=False),
+                mock.patch("lens_note.launch_qt_gui", side_effect=ImportError("no PySide6")),
+                mock.patch("lens_note.interactive_menu", return_value=0) as m_cli_fb,
+            ):
+                rc_fb = lens_note.main([])
+            self.assertEqual(rc_fb, 0)
+            m_cli_fb.assert_called_once()
 
 
 if __name__ == "__main__":

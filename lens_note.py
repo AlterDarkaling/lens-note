@@ -1,33 +1,49 @@
-"""lens-note (镜头笔记) CLI & interactive menu entrypoint."""
+"""lens-note (镜头笔记) CLI, Qt desktop GUI, and CI smoke-test entrypoint."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import subprocess
 import sys
 import webbrowser
 from pathlib import Path
 from typing import Optional
 
+from src.app_paths import (
+    get_aliases_path,
+    get_cache_path,
+    get_config_path,
+    get_output_dir,
+    get_template_path,
+    get_user_tools_dir,
+    is_frozen,
+)
 from src.exif_scanner import DEFAULT_EXCLUDE_DIRS, scan_libraries
-from src.exiftool_setup import install_exiftool, resolve_exiftool
+from src.exiftool_setup import _subprocess_run_kwargs, install_exiftool, resolve_exiftool
 from src.gear_normalizer import GearNormalizer
+from src.gui_qt import launch_qt_gui
 from src.i18n import detect_default_lang, t
 from src.report_builder import build_html_report, make_output_filename
+from src.version import APP_VERSION
 
 PROJECT_ROOT = Path(__file__).resolve().parent
-CONFIG_PATH = PROJECT_ROOT / "config.local.json"
-CACHE_PATH = PROJECT_ROOT / "cache" / "exif_cache.json"
-ALIASES_PATH = PROJECT_ROOT / "gear_aliases.json"
-TEMPLATE_PATH = PROJECT_ROOT / "templates" / "report_template.html"
-OUTPUT_DIR = PROJECT_ROOT / "output"
+
+
+def _ensure_stdio() -> None:
+    """Guard against None stdio streams in Windows --windowed frozen executables."""
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
 
 
 def load_local_config() -> dict:
-    if CONFIG_PATH.is_file():
+    cfg_path = get_config_path(PROJECT_ROOT)
+    if cfg_path.is_file():
         try:
-            data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+            data = json.loads(cfg_path.read_text(encoding="utf-8"))
             if isinstance(data, dict):
                 return data
         except Exception:
@@ -36,19 +52,23 @@ def load_local_config() -> dict:
 
 
 def save_local_config(photo_roots: list[str], exclude_folders: list[str], lang: str) -> None:
+    cfg_path = get_config_path(PROJECT_ROOT)
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "PhotoRoots": photo_roots,
         "ExcludeFolders": exclude_folders,
         "Lang": lang,
     }
-    CONFIG_PATH.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    cfg_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def open_in_browser(html_path: Path) -> None:
     uri = html_path.resolve().as_uri()
     try:
-        if os.name == "nt":
-            os.startfile(str(html_path.resolve()))
+        if sys.platform == "win32":
+            os.startfile(str(html_path.resolve()))  # type: ignore[attr-defined]
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", str(html_path.resolve())])
         else:
             webbrowser.open(uri)
     except Exception:
@@ -75,12 +95,12 @@ def run_build(
         print(t(lang, "et_missing_startup"))
         return 1
 
-    normalizer = GearNormalizer(ALIASES_PATH)
+    normalizer = GearNormalizer(get_aliases_path(PROJECT_ROOT))
     dataset = scan_libraries(
         photo_roots=roots,
         exiftool_path=et,
         normalizer=normalizer,
-        cache_path=CACHE_PATH,
+        cache_path=get_cache_path(PROJECT_ROOT),
         exclude_folders=exclude_folders,
         use_cache=use_cache,
         use_db=use_db,
@@ -88,13 +108,49 @@ def run_build(
         lang=lang,
     )
 
-    out = output_path if output_path else (OUTPUT_DIR / make_output_filename(roots))
-    built = build_html_report(dataset, TEMPLATE_PATH, out, default_lang=lang)
+    out = output_path if output_path else (get_output_dir(PROJECT_ROOT) / make_output_filename(roots))
+    built = build_html_report(dataset, get_template_path(PROJECT_ROOT), out, default_lang=lang)
     print(t(lang, "build_done", str(built)))
     if auto_open:
         print(t(lang, "opening_browser"))
         open_in_browser(built)
     return 0
+
+
+def run_smoke_test(out_json: Path, explicit_exiftool: Optional[str] = None) -> int:
+    """Verify bundled resources and ExifTool without launching GUI or needing a console."""
+    tpl_ok = get_template_path(PROJECT_ROOT).is_file()
+    aliases_ok = get_aliases_path(PROJECT_ROOT).is_file()
+    et_path = resolve_exiftool(explicit_exiftool, PROJECT_ROOT)
+    et_ok = False
+    et_ver = ""
+    if et_path:
+        try:
+            proc = subprocess.run(
+                [et_path, "-ver"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                **_subprocess_run_kwargs(),
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                et_ok = True
+                et_ver = proc.stdout.strip()
+        except Exception:
+            et_ok = False
+
+    payload = {
+        "version": APP_VERSION,
+        "frozen": is_frozen(),
+        "template_exists": tpl_ok,
+        "aliases_exists": aliases_ok,
+        "exiftool_ok": et_ok,
+        "exiftool_path": et_path or "",
+        "exiftool_version": et_ver,
+    }
+    out_json.parent.mkdir(parents=True, exist_ok=True)
+    out_json.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return 0 if (tpl_ok and aliases_ok and et_ok) else 1
 
 
 def interactive_menu(args: argparse.Namespace) -> int:
@@ -112,7 +168,7 @@ def interactive_menu(args: argparse.Namespace) -> int:
         print(t(lang, "et_missing_startup"))
         ans = input(t(lang, "et_install_prompt") + " ").strip()
         if ans == "" or ans.lower() == "y":
-            install_exiftool(PROJECT_ROOT / "tools", lang=lang)
+            install_exiftool(get_user_tools_dir(PROJECT_ROOT), lang=lang)
 
     while True:
         et = resolve_exiftool(args.exiftool, PROJECT_ROOT)
@@ -149,7 +205,7 @@ def interactive_menu(args: argparse.Namespace) -> int:
             lang = "en" if lang == "zh" else "zh"
             save_local_config(photo_roots, exclude_folders, lang)
         elif choice.lower() == "i":
-            install_exiftool(PROJECT_ROOT / "tools", lang=lang)
+            install_exiftool(get_user_tools_dir(PROJECT_ROOT), lang=lang)
             input(t(lang, "press_enter"))
         elif choice == "1":
             run_build(
@@ -194,8 +250,9 @@ def interactive_menu(args: argparse.Namespace) -> int:
                 save_local_config(photo_roots, exclude_folders, lang)
                 print(t(lang, "saved_excludes", ", ".join(exclude_folders)))
         elif choice == "5":
-            if CACHE_PATH.is_file():
-                CACHE_PATH.unlink()
+            cache_path = get_cache_path(PROJECT_ROOT)
+            if cache_path.is_file():
+                cache_path.unlink()
             print(t(lang, "cache_cleared"))
             run_build(
                 roots=[Path(r) for r in photo_roots],
@@ -213,6 +270,7 @@ def interactive_menu(args: argparse.Namespace) -> int:
 
 
 def main(argv: Optional[list[str]] = None) -> int:
+    _ensure_stdio()
     try:
         sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
     except Exception:
@@ -229,7 +287,18 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--no-db", action="store_true", help="Skip reading photo software databases")
     parser.add_argument("--no-open", action="store_true", help="Do not open generated HTML in browser")
     parser.add_argument("--install-exiftool", action="store_true", help="Download and install ExifTool into tools/")
+    parser.add_argument("--gui", action="store_true", help="Launch PySide6 desktop GUI")
+    parser.add_argument("--cli", action="store_true", help="Launch interactive terminal menu")
+    parser.add_argument("--smoke-test", metavar="PATH", help="Write bundled self-check status JSON and exit")
+    parser.add_argument("--version", action="store_true", help="Print version and exit")
     args = parser.parse_args(argv)
+
+    if args.version:
+        print(f"lens-note {APP_VERSION}")
+        return 0
+
+    if args.smoke_test:
+        return run_smoke_test(Path(args.smoke_test), explicit_exiftool=args.exiftool)
 
     cfg = load_local_config()
     lang = args.lang if args.lang in ("zh", "en") else cfg.get("Lang") or detect_default_lang()
@@ -237,8 +306,19 @@ def main(argv: Optional[list[str]] = None) -> int:
         lang = "zh"
 
     if args.install_exiftool:
-        res = install_exiftool(PROJECT_ROOT / "tools", lang=lang)
+        res = install_exiftool(get_user_tools_dir(PROJECT_ROOT), lang=lang)
         return 0 if res else 1
+
+    if args.cli:
+        return interactive_menu(args)
+
+    if args.gui or is_frozen():
+        initial_dirs = [r.strip('"') for r in (args.roots or []) if Path(r.strip('"')).is_dir()]
+        return launch_qt_gui(
+            initial_roots=initial_dirs or None,
+            project_root=PROJECT_ROOT,
+            open_browser_fn=open_in_browser,
+        )
 
     if args.roots:
         roots = []
@@ -262,7 +342,11 @@ def main(argv: Optional[list[str]] = None) -> int:
             auto_open=not args.no_open,
         )
 
-    return interactive_menu(args)
+    try:
+        return launch_qt_gui(project_root=PROJECT_ROOT, open_browser_fn=open_in_browser)
+    except ImportError:
+        print("[INFO] PySide6 not installed; falling back to CLI menu (pip install -r requirements-build.txt for GUI).")
+        return interactive_menu(args)
 
 
 if __name__ == "__main__":
