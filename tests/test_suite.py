@@ -34,6 +34,8 @@ from src.exif_scanner import _apply_burst_folding, _run_exiftool_batch, scan_lib
 from src.exiftool_setup import install_exiftool, resolve_exiftool
 from src.gear_normalizer import GearNormalizer
 from src.rating_sources import (
+    _norm_dir_key,
+    discover_pixcake_dbs,
     read_capture_one_ratings,
     read_lightroom_ratings,
     read_luminar_ratings,
@@ -243,10 +245,15 @@ class TestRatingSources(unittest.TestCase):
                 CREATE TABLE images (project_id INTEGER, root_path_id TEXT, relative_path TEXT, name TEXT, level INTEGER, flag_mark INTEGER, is_del INTEGER);
             """)
             drv = photo_dir.drive
-            rel = str(photo_dir)[len(drv):]
+            if drv:
+                pp_root = drv + "\\"
+                pp_rel = str(photo_dir)[len(drv):]
+            else:
+                pp_root = "/"
+                pp_rel = str(photo_dir).lstrip("/")
             con.execute("INSERT INTO projects VALUES (1, 0)")
-            con.execute("INSERT INTO images VALUES (1, ?, ?, 'DSC00007.ARW', 2, 1, 0)", (drv + "\\", rel))
-            con.execute("INSERT INTO images VALUES (1, ?, ?, 'DSC00008.ARW', 5, 1, 1)", (drv + "\\", rel))
+            con.execute("INSERT INTO images VALUES (1, ?, ?, 'DSC00007.ARW', 2, 1, 0)", (pp_root, pp_rel))
+            con.execute("INSERT INTO images VALUES (1, ?, ?, 'DSC00008.ARW', 5, 1, 1)", (pp_root, pp_rel))
             con.commit()
             con.close()
 
@@ -263,8 +270,8 @@ class TestRatingSources(unittest.TestCase):
                 CREATE TABLE paths_images (_key_id_int_64 INTEGER, _val_id_int_64 INTEGER);
                 CREATE TABLE image_user_attributes (_out_id_int_64 INTEGER, rating INTEGER, marker INTEGER, marked_to_delete_bool INTEGER, trash_bool INTEGER);
             """)
-            con.execute("INSERT INTO volumes VALUES (1, ?, '')", (drv + "\\",))
-            con.execute("INSERT INTO paths VALUES (1, 1, ?)", (rel.lstrip("\\/"),))
+            con.execute("INSERT INTO volumes VALUES (1, ?, '')", (pp_root,))
+            con.execute("INSERT INTO paths VALUES (1, 1, ?)", (pp_rel.lstrip("\\/"),))
             con.execute("INSERT INTO images VALUES (1, 'DSC00009.JPG', 0)")
             con.execute("INSERT INTO images VALUES (2, 'DSC00010.JPG', 0)")
             con.execute("INSERT INTO paths_images VALUES (1, 1), (1, 2)")
@@ -276,6 +283,76 @@ class TestRatingSources(unittest.TestCase):
             lum_map = read_luminar_ratings(lum_db, allowed_exts={".jpg"})
             self.assertEqual(lum_map[(dnorm, "dsc00009")], (4, 1))
             self.assertNotIn((dnorm, "dsc00010"), lum_map)
+
+    def test_macos_capture_one_zmacroot_and_pixcake_app_support(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            # 1. Capture One macOS catalog with ZMACROOT only
+            c1_mac_db = td / "mac.cocatalogdb"
+            con = sqlite3.connect(c1_mac_db)
+            con.executescript("""
+                CREATE TABLE ZPATHLOCATION (Z_PK INTEGER PRIMARY KEY, ZMACROOT TEXT, ZRELATIVEPATH TEXT);
+                CREATE TABLE ZIMAGE (Z_PK INTEGER PRIMARY KEY, ZIMAGELOCATION INTEGER, ZIMAGEFILENAME TEXT, ZISTRASHED INTEGER);
+                CREATE TABLE ZVARIANT (Z_PK INTEGER PRIMARY KEY, ZIMAGE INTEGER);
+                CREATE TABLE ZVARIANTLAYER (Z_PK INTEGER PRIMARY KEY, ZVARIANT INTEGER);
+                CREATE TABLE ZVARIANTMETADATA (Z_PK INTEGER PRIMARY KEY, ZLAYER INTEGER, ZBASIC_RATING INTEGER);
+            """)
+            con.execute("INSERT INTO ZPATHLOCATION VALUES (1, '/Users/alice/Photos/2026', '2026-05-01')")
+            con.execute("INSERT INTO ZIMAGE VALUES (1, 1, 'DSC00003.ARW', 0)")
+            con.execute("INSERT INTO ZVARIANT VALUES (1, 1)")
+            con.execute("INSERT INTO ZVARIANTLAYER VALUES (1, 1)")
+            con.execute("INSERT INTO ZVARIANTMETADATA VALUES (1, 1, 5)")
+            con.commit()
+            con.close()
+
+            c1_map = read_capture_one_ratings(c1_mac_db, allowed_exts={".arw"})
+            self.assertEqual(c1_map[(_norm_dir_key("/Users/alice/Photos/2026/2026-05-01"), "dsc00003")], (5, 0))
+
+            # 2. macOS PixCake ~/Library/Application Support discovery
+            home = td / "mac_home"
+            px_db = home / "Library" / "Application Support" / "PixCake-qt_pro" / "db" / "proj1" / "project.db"
+            px_db.parent.mkdir(parents=True)
+            px_db.write_bytes(b"sqlite")
+            with (
+                mock.patch.object(sys, "platform", "darwin"),
+                mock.patch("pathlib.Path.home", return_value=home),
+                mock.patch.dict(os.environ, {"APPDATA": "", "LOCALAPPDATA": ""}),
+            ):
+                found = discover_pixcake_dbs()
+                self.assertIn(px_db.resolve(), found)
+
+            # 3. POSIX paths in PixPretty and Luminar Neo (works regardless of host OS)
+            pp_db = td / "pp_posix.db"
+            con = sqlite3.connect(pp_db)
+            con.executescript("""
+                CREATE TABLE projects (project_id INTEGER PRIMARY KEY, del_states INTEGER);
+                CREATE TABLE images (project_id INTEGER, root_path_id TEXT, relative_path TEXT, name TEXT, level INTEGER, flag_mark INTEGER, is_del INTEGER);
+            """)
+            con.execute("INSERT INTO projects VALUES (1, 0)")
+            con.execute("INSERT INTO images VALUES (1, '/Volumes/SSD/2026', '2026-05-01', 'DSC00007.ARW', 3, 1, 0)")
+            con.commit()
+            con.close()
+            pp_map = read_pixpretty_ratings([pp_db], allowed_exts={".arw"})
+            self.assertEqual(pp_map[(_norm_dir_key("/Volumes/SSD/2026/2026-05-01"), "dsc00007")], (3, 1))
+
+            lum_db = td / "lum_posix.luminarneo"
+            con = sqlite3.connect(lum_db)
+            con.executescript("""
+                CREATE TABLE volumes (_id_int_64 INTEGER PRIMARY KEY, info_wide_ch TEXT, guid_wide_ch TEXT);
+                CREATE TABLE paths (_id_int_64 INTEGER PRIMARY KEY, volume_id_int_64 INTEGER, path_wide_ch TEXT);
+                CREATE TABLE images (_id_int_64 INTEGER PRIMARY KEY, path_wide_ch TEXT, marked_to_delete_bool INTEGER);
+                CREATE TABLE paths_images (_key_id_int_64 INTEGER, _val_id_int_64 INTEGER);
+                CREATE TABLE image_user_attributes (_out_id_int_64 INTEGER, rating INTEGER, marker INTEGER, marked_to_delete_bool INTEGER, trash_bool INTEGER);
+            """)
+            con.execute("INSERT INTO volumes VALUES (1, '/Volumes/SSD/2026', '')")
+            con.execute("INSERT INTO paths VALUES (1, 1, '2026-05-01')")
+            con.execute("INSERT INTO images VALUES (1, 'DSC00009.JPG', 0)")
+            con.execute("INSERT INTO paths_images VALUES (1, 1)")
+            con.execute("INSERT INTO image_user_attributes VALUES (1, 4, 0, 0, 0)")
+            con.commit()
+            con.close()
+            lum_map = read_luminar_ratings(lum_db, allowed_exts={".jpg"})
+            self.assertEqual(lum_map[(_norm_dir_key("/Volumes/SSD/2026/2026-05-01"), "dsc00009")], (4, 0))
 
 
 class TestScannerAndReport(unittest.TestCase):
