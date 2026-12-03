@@ -92,7 +92,23 @@ def _platform_special_dirs() -> list[Path]:
 _windows_special_dirs = _platform_special_dirs
 
 
-def discover_lightroom_catalogs(photo_roots: list[Path], explicit_catalog: Optional[str] = None) -> list[Path]:
+def _append_extra_file(
+    found: list[Path],
+    seen: set[str],
+    cand: Path,
+) -> None:
+    resolved = cand.resolve()
+    key = str(resolved).lower()
+    if key not in seen:
+        seen.add(key)
+        found.append(resolved)
+
+
+def discover_lightroom_catalogs(
+    photo_roots: list[Path],
+    explicit_catalog: Optional[str] = None,
+    extra_catalogs: Optional[list[str]] = None,
+) -> list[Path]:
     if explicit_catalog:
         p = Path(explicit_catalog)
         if p.is_file() and p.suffix.lower() == ".lrcat":
@@ -123,15 +139,21 @@ def discover_lightroom_catalogs(photo_roots: list[Path], explicit_catalog: Optio
             continue
         cands.sort(key=lambda x: x.stat().st_mtime, reverse=True)
         if cands:
-            resolved = cands[0].resolve()
-            key = str(resolved).lower()
-            if key not in seen:
-                seen.add(key)
-                found.append(resolved)
+            _append_extra_file(found, seen, cands[0])
+    for raw in extra_catalogs or []:
+        if not raw:
+            continue
+        ep = Path(raw)
+        if ep.is_file() and ep.suffix.lower() == ".lrcat":
+            _append_extra_file(found, seen, ep)
     return found
 
 
-def discover_capture_one_catalogs(photo_roots: list[Path], explicit_catalog: Optional[str] = None) -> list[Path]:
+def discover_capture_one_catalogs(
+    photo_roots: list[Path],
+    explicit_catalog: Optional[str] = None,
+    extra_catalogs: Optional[list[str]] = None,
+) -> list[Path]:
     if explicit_catalog:
         p = Path(explicit_catalog)
         if p.is_file() and p.suffix.lower() in (".cocatalogdb", ".cosessiondb"):
@@ -172,16 +194,21 @@ def discover_capture_one_catalogs(photo_roots: list[Path], explicit_catalog: Opt
                 if (low.endswith(".cocatalogdb") or low.endswith(".cosessiondb")) and not re.search(
                     r"(Backup|Previews)", fn, re.I
                 ):
-                    p = (Path(dirpath) / fn).resolve()
-                    k = str(p).lower()
-                    if k not in seen:
-                        seen.add(k)
-                        found.append(p)
+                    _append_extra_file(found, seen, Path(dirpath) / fn)
+    for raw in extra_catalogs or []:
+        if not raw:
+            continue
+        ep = Path(raw)
+        if ep.is_file() and ep.suffix.lower() in (".cocatalogdb", ".cosessiondb"):
+            _append_extra_file(found, seen, ep)
     found.sort(key=lambda x: x.stat().st_mtime, reverse=True)
-    return found[:5]
+    return found[:10]
 
 
-def discover_pixcake_dbs(explicit_root: Optional[str] = None) -> list[Path]:
+def discover_pixcake_dbs(
+    explicit_root: Optional[str] = None,
+    extra_catalogs: Optional[list[str]] = None,
+) -> list[Path]:
     if explicit_root and explicit_root.upper() == "NONE":
         return []
     roots: list[Path] = []
@@ -207,16 +234,21 @@ def discover_pixcake_dbs(explicit_root: Optional[str] = None) -> list[Path]:
             continue
         for f in r.rglob("project.db"):
             if f.is_file():
-                rf = f.resolve()
-                k = str(rf).lower()
-                if k not in seen:
-                    seen.add(k)
-                    found.append(rf)
+                _append_extra_file(found, seen, f)
+    for raw in extra_catalogs or []:
+        if not raw:
+            continue
+        ep = Path(raw)
+        if ep.is_file() and ep.name.lower() == "project.db":
+            _append_extra_file(found, seen, ep)
     found.sort(key=lambda x: x.stat().st_mtime, reverse=True)
     return found
 
 
-def discover_pixpretty_dbs(explicit_root: Optional[str] = None) -> list[Path]:
+def discover_pixpretty_dbs(
+    explicit_root: Optional[str] = None,
+    extra_catalogs: Optional[list[str]] = None,
+) -> list[Path]:
     if explicit_root and explicit_root.upper() == "NONE":
         return []
     roots: list[Path] = []
@@ -241,16 +273,22 @@ def discover_pixpretty_dbs(explicit_root: Optional[str] = None) -> list[Path]:
             if f.is_file():
                 if re.search(r"(-wal|-shm|backup)", f.name, re.I) or "backup" in str(f.parent).lower():
                     continue
-                rf = f.resolve()
-                k = str(rf).lower()
-                if k not in seen:
-                    seen.add(k)
-                    found.append(rf)
+                _append_extra_file(found, seen, f)
+    for raw in extra_catalogs or []:
+        if not raw:
+            continue
+        ep = Path(raw)
+        if ep.is_file() and ep.name.lower().startswith("projects") and ep.suffix.lower() == ".db":
+            _append_extra_file(found, seen, ep)
     found.sort(key=lambda x: x.stat().st_mtime, reverse=True)
     return found
 
 
-def discover_luminar_catalogs(photo_roots: list[Path], explicit_catalog: Optional[str] = None) -> list[Path]:
+def discover_luminar_catalogs(
+    photo_roots: list[Path],
+    explicit_catalog: Optional[str] = None,
+    extra_catalogs: Optional[list[str]] = None,
+) -> list[Path]:
     if explicit_catalog:
         p = Path(explicit_catalog)
         if p.is_file() and p.suffix.lower() == ".luminarneo":
@@ -291,13 +329,15 @@ def discover_luminar_catalogs(photo_roots: list[Path], explicit_catalog: Optiona
             dirnames[:] = [d for d in dirnames if not re.search(r"(Backup|Cache)", d, re.I)]
             for fn in filenames:
                 if fn.lower().endswith(".luminarneo") and not re.search(r"(Backup|Cache)", fn, re.I):
-                    p = (Path(dirpath) / fn).resolve()
-                    k = str(p).lower()
-                    if k not in seen:
-                        seen.add(k)
-                        found.append(p)
+                    _append_extra_file(found, seen, Path(dirpath) / fn)
+    for raw in extra_catalogs or []:
+        if not raw:
+            continue
+        ep = Path(raw)
+        if ep.is_file() and ep.suffix.lower() == ".luminarneo":
+            _append_extra_file(found, seen, ep)
     found.sort(key=lambda x: x.stat().st_mtime, reverse=True)
-    return found[:5]
+    return found[:10]
 
 
 def read_lightroom_ratings(
@@ -637,6 +677,7 @@ def collect_all_software_ratings(
     lang: str = "zh",
     pixcake_db_root: Optional[str] = None,
     pixpretty_db_root: Optional[str] = None,
+    extra_catalogs: Optional[list[str]] = None,
 ) -> tuple[dict[tuple[str, str], tuple[int, int]], list[str], list[str], list[str]]:
     """Aggregate read-only ratings across Lightroom, Capture One, PixCake, PixPretty, and Luminar Neo.
 
@@ -655,7 +696,7 @@ def collect_all_software_ratings(
         return len(d)
 
     # 1. Lightroom Classic
-    for cat in discover_lightroom_catalogs(photo_roots, explicit_catalog):
+    for cat in discover_lightroom_catalogs(photo_roots, explicit_catalog, extra_catalogs=extra_catalogs):
         if Path(str(cat) + ".lock").is_file():
             locks.append(str(cat))
             print(t(lang, "warn_lr_lock", str(cat)))
@@ -670,7 +711,7 @@ def collect_all_software_ratings(
             print(msg)
 
     # 2. Capture One
-    for c1 in discover_capture_one_catalogs(photo_roots, explicit_catalog):
+    for c1 in discover_capture_one_catalogs(photo_roots, explicit_catalog, extra_catalogs=extra_catalogs):
         try:
             cnt = _merge_dict(read_capture_one_ratings(c1, allowed_exts=allowed_exts, scope_norms=scope_norms))
             if cnt > 0 or explicit_catalog:
@@ -684,7 +725,7 @@ def collect_all_software_ratings(
 
     if not explicit_catalog:
         # 3. PixCake
-        px_dbs = discover_pixcake_dbs(pixcake_db_root)
+        px_dbs = discover_pixcake_dbs(pixcake_db_root, extra_catalogs=extra_catalogs)
         if px_dbs:
             cnt = _merge_dict(read_pixcake_ratings(px_dbs, allowed_exts=allowed_exts, scope_norms=scope_norms))
             if cnt > 0:
@@ -693,7 +734,7 @@ def collect_all_software_ratings(
                 print(t(lang, "scan_db_hit", lbl, cnt))
 
         # 4. PixPretty
-        pp_dbs = discover_pixpretty_dbs(pixpretty_db_root)
+        pp_dbs = discover_pixpretty_dbs(pixpretty_db_root, extra_catalogs=extra_catalogs)
         if pp_dbs:
             cnt = _merge_dict(read_pixpretty_ratings(pp_dbs, allowed_exts=allowed_exts, scope_norms=scope_norms))
             if cnt > 0:
@@ -702,7 +743,7 @@ def collect_all_software_ratings(
                 print(t(lang, "scan_db_hit", lbl, cnt))
 
     # 5. Luminar Neo
-    for lum in discover_luminar_catalogs(photo_roots, explicit_catalog):
+    for lum in discover_luminar_catalogs(photo_roots, explicit_catalog, extra_catalogs=extra_catalogs):
         try:
             cnt = _merge_dict(read_luminar_ratings(lum, allowed_exts=allowed_exts, scope_norms=scope_norms))
             if cnt > 0 or explicit_catalog:

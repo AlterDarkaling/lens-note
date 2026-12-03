@@ -26,7 +26,11 @@ JUNK_LENS_VALUES = {
 class GearNormalizer:
     """Normalize camera models, lens names, device types, focal lengths, and image orientations."""
 
-    def __init__(self, aliases_path: Optional[Path] = None):
+    def __init__(
+        self,
+        aliases_path: Optional[Path] = None,
+        user_aliases_path: Optional[Path] = None,
+    ):
         self.cameras: dict[str, dict[str, Any]] = {}
         self.cameras_lower: dict[str, dict[str, Any]] = {}
         self.lenses: dict[str, str] = {}
@@ -39,16 +43,27 @@ class GearNormalizer:
         )
         self.crop_rules: list[tuple[re.Pattern[str], float]] = []
 
-        if aliases_path and Path(aliases_path).is_file():
-            try:
-                data = json.loads(Path(aliases_path).read_text(encoding="utf-8"))
-                for k, v in data.get("cameras", {}).items():
-                    self.cameras[k] = v
-                    self.cameras_lower[k.strip().lower()] = v
-                for k, v in data.get("lenses", {}).items():
-                    self.lenses[k] = v
-                    self.lenses_lower[k.strip().lower()] = v
-                heur = data.get("heuristics", {})
+        for src_path in (aliases_path, user_aliases_path):
+            self._load_aliases_file(src_path)
+
+    def _load_aliases_file(self, path: Optional[Path]) -> None:
+        if not path or not Path(path).is_file():
+            return
+        try:
+            data = json.loads(Path(path).read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                return
+            for k, v in data.get("cameras", {}).items():
+                meta = {"name": v, "type": "camera", "crop": 1.0} if isinstance(v, str) else v
+                if isinstance(meta, dict):
+                    self.cameras[k] = meta
+                    self.cameras_lower[k.strip().lower()] = meta
+            for k, v in data.get("lenses", {}).items():
+                if isinstance(v, str) and v.strip():
+                    self.lenses[k] = v.strip()
+                    self.lenses_lower[k.strip().lower()] = v.strip()
+            heur = data.get("heuristics", {})
+            if isinstance(heur, dict):
                 if heur.get("gimbal_regex"):
                     self.gimbal_re = re.compile(heur["gimbal_regex"])
                 if heur.get("action_regex"):
@@ -58,10 +73,20 @@ class GearNormalizer:
                 if heur.get("phone_regex"):
                     self.phone_re = re.compile(heur["phone_regex"])
                 for rule in heur.get("crop_rules", []):
-                    if rule.get("regex") and rule.get("crop"):
+                    if isinstance(rule, dict) and rule.get("regex") and rule.get("crop"):
                         self.crop_rules.append((re.compile(rule["regex"]), float(rule["crop"])))
-            except Exception:
-                pass
+        except Exception:
+            pass
+
+    @staticmethod
+    def pick_raw_lens_key(lens_model: str, lens_id: str, lens_tag: str, lens_spec: str) -> str:
+        """Select first non-junk raw EXIF lens identifier string."""
+        for raw in (lens_model, lens_id, lens_tag, lens_spec):
+            s = (raw or "").strip()
+            if s.lower() in JUNK_LENS_VALUES:
+                continue
+            return s
+        return ""
 
     def _lookup_camera_meta(self, model: str, make: str) -> Optional[dict[str, Any]]:
         for cand in (model, f"{make} {model}".strip()):
@@ -125,14 +150,7 @@ class GearNormalizer:
         camera_name: str = "",
     ) -> str:
         """Pick best human-readable lens name, returning '' for unknown/manual lenses."""
-        chosen = ""
-        for raw in (lens_model, lens_id, lens_tag, lens_spec):
-            s = (raw or "").strip()
-            if s.lower() in JUNK_LENS_VALUES:
-                continue
-            chosen = s
-            break
-
+        chosen = self.pick_raw_lens_key(lens_model, lens_id, lens_tag, lens_spec)
         if not chosen:
             return ""
 

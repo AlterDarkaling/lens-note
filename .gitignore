@@ -2,6 +2,7 @@
 cache/
 output/
 config.local.json
+user_aliases.json
 *.log
 
 # Third-party binaries

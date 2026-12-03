@@ -188,6 +188,40 @@ tr.active-row td { background: var(--accent-soft); }
   background: var(--bg-elev); border: 1px solid var(--border);
   font-size: 0.76rem; color: var(--text-muted); display: flex; flex-wrap: wrap; gap: 8px 18px; justify-content: space-between;
 }
+.notice-bar {
+  margin-bottom: 14px; padding: 10px 14px; border-radius: var(--radius);
+  background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent-2) 35%, var(--border));
+  color: var(--text); font-size: 0.82rem; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+}
+.notice-close {
+  background: transparent; border: none; color: var(--text-muted); font-size: 1rem;
+  cursor: pointer; padding: 2px 6px; border-radius: 6px; line-height: 1;
+}
+.notice-close:hover { background: var(--bg-hover); color: var(--text); }
+.modal-backdrop {
+  position: fixed; inset: 0; z-index: 90; display: none; align-items: center; justify-content: center;
+  padding: 20px; background: rgba(0,0,0,0.64); backdrop-filter: blur(6px);
+}
+.modal-backdrop.open { display: flex; }
+.modal-card {
+  width: min(760px, 100%); max-height: 92vh; overflow-y: auto;
+  background: var(--bg-card); border: 1px solid var(--border-strong);
+  border-radius: 16px; padding: 18px 20px; box-shadow: var(--shadow);
+  display: flex; flex-direction: column; gap: 14px;
+}
+.modal-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.modal-title { font-size: 1.04rem; font-weight: 700; }
+.modal-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.modal-preview-wrap {
+  background: var(--bg); border: 1px solid var(--border); border-radius: 12px;
+  padding: 14px; display: flex; align-items: center; justify-content: center; min-height: 280px;
+}
+.modal-preview-img {
+  max-width: 100%; max-height: 54vh; width: auto; height: auto; border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(0,0,0,0.28); display: block;
+}
+.modal-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.modal-status { font-size: 0.78rem; color: var(--text-muted); }
 .tooltip {
   position: fixed; z-index: 100; pointer-events: none; display: none;
   background: var(--bg-elev); color: var(--text); border: 1px solid var(--border-strong);
@@ -261,6 +295,7 @@ tr.active-row td { background: var(--accent-soft); }
 </header>
 
 <main class="container">
+  <div class="notice-bar" id="unratedBanner" style="display:none"></div>
   <section class="kpi-grid" id="kpiGrid"></section>
 
   <section class="card card-full">
@@ -378,6 +413,33 @@ tr.active-row td { background: var(--accent-soft); }
   <footer class="health-footer" id="healthFooter"></footer>
 </main>
 
+<div class="modal-backdrop" id="exportModal" role="dialog" aria-modal="true">
+  <div class="modal-card">
+    <div class="modal-head">
+      <div>
+        <div class="modal-title" id="expModalTitle"></div>
+        <div class="card-desc" id="expModalDesc"></div>
+      </div>
+      <button class="notice-close" id="btnCloseExportModal" type="button" aria-label="Close">×</button>
+    </div>
+    <div class="modal-controls">
+      <div class="seg" id="expPageSeg"></div>
+      <div class="seg" id="expThemeSeg"></div>
+    </div>
+    <div class="modal-preview-wrap">
+      <img class="modal-preview-img" id="expPreviewImg" alt="Share poster preview" />
+    </div>
+    <div class="modal-foot">
+      <span class="modal-status" id="expCopyStatus"></span>
+      <div class="actions">
+        <button class="btn" id="btnCopyPng" type="button"></button>
+        <button class="btn" id="btnDownloadPng" type="button"></button>
+        <button class="btn btn-primary" id="btnDownloadAllPng" type="button"></button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <div class="tooltip" id="tooltip"></div>
 
 <script>
@@ -427,18 +489,47 @@ const I18N = {
     kpiFocalSub: "占全部有焦段照片 {0}%",
     kpiMvp: "年度 MVP 镜头",
     kpiMvpSub: "{0} 张出片 · {1}% 出片率",
+    kpiTopLens: "最常用镜头",
+    kpiMvpShotsSub: "共拍摄 {0} 张（暂无打星）",
     kpiPeak: "最高光拍摄",
     kpiPeakSub: "{0} 张出片 · {1} 张",
+    kpiTopOuting: "主力拍摄",
+    kpiPeakShotsSub: "共拍摄 {0} 张",
+    unratedNotice: "💡 当前图库暂无星标 / 留用旗标记录，已自动按「拍摄量与焦段习惯」呈现；在 Lightroom / Capture One / 像素蛋糕 / XMP 打星后重扫即可解锁出片率洞察。",
+    expTitle: "分享卡片工坊",
+    expDesc: "双卡系列 2x 高清渲染 · 覆盖热力脉搏、机身总结与器材红黑榜，支持单存或全套导出",
+    expPageP1: "01 战绩与热力图",
+    expPageP2: "02 器材红黑榜",
+    expThemeDarkroom: "暗房橙金",
+    expThemePaper: "胶片暖纸",
+    expThemeBwDark: "极简纯黑",
+    expThemeBwLight: "极简纯白",
+    expCopy: "复制当前",
+    expDownload: "保存本张 PNG",
+    expDownloadAll: "保存全套 (2张)",
+    expSavedAll: "已生成并触发下载全套 2 张高清卡片（01 战绩卡 + 02 红黑榜）",
+    expCopied: "已复制到剪贴板，可直接 Ctrl+V 粘贴到微信/小红书",
+    expCopyFallback: "当前本地页面受浏览器权限限制，请直接保存 PNG 或右键预览图复制图像",
+    expFocalTitle: "焦段偏好分布 · 35mm 等效",
+    expPeakPrefix: "高频视角",
+    expPeakHour: "高产拍摄时段",
     tTrend: "月度拍摄量与出片率趋势",
     dTrend: "柱形为总拍摄与出片数，折线为出片率；点击柱条可快速筛选该月",
     tCalendar: "年度拍摄日历热力图",
     dCalendar: "颜色越深当天拍摄越多，点击有数据日期直接钻取当日复盘",
     tFocal: "焦段使用分布与出片率",
     dFocal: "按 7 档行业标准视角收纳半幅换算偏差；点击下方任意镜头可透视其内部焦段热力图",
+    dFocalAperture: "按常见光圈档位统计拍摄分布与出片率；悬停柱条可查看该档位中位 ISO 与高感(≥3200)占比",
     eq35: "35mm 等效",
     physMm: "物理焦距",
     buckets: "7 档经典视角",
     exactMm: "精确毫米",
+    apertureSeg: "光圈档位",
+    colTopAperture: "常用光圈",
+    colMedianIso: "中位 ISO",
+    tipTopAperture: "常用光圈",
+    tipIso: "中位 ISO",
+    tipHighIso: "暗光高感(≥3200)",
     bUltra: "超广 ≤20",
     bWide: "广角 21-30",
     bStreet: "人文 31-44",
@@ -571,18 +662,47 @@ const I18N = {
     kpiFocalSub: "{0}% of focal-tagged shots",
     kpiMvp: "MVP Lens",
     kpiMvpSub: "{0} keepers · {1}% rate",
+    kpiTopLens: "Top Used Lens",
+    kpiMvpShotsSub: "{0} shots (no ratings yet)",
     kpiPeak: "Top Shoot",
     kpiPeakSub: "{0} keepers · {1} shots",
+    kpiTopOuting: "Top Shoot (Shots)",
+    kpiPeakShotsSub: "{0} shots captured",
+    unratedNotice: "💡 No star ratings or picks detected yet — showing shot volume & focal habits. Rate photos in Lightroom / Capture One / PixCake / XMP and rescan to unlock keeper rates.",
+    expTitle: "Share Poster Studio",
+    expDesc: "2-Card Editorial Series @ 2x Retina · Heatmaps, Camera Mix & Lens Roast",
+    expPageP1: "01 Pulse & Heatmap",
+    expPageP2: "02 Gear Roast",
+    expThemeDarkroom: "Darkroom",
+    expThemePaper: "Film Paper",
+    expThemeBwDark: "Mono Black",
+    expThemeBwLight: "Mono White",
+    expCopy: "Copy Card",
+    expDownload: "Save Current PNG",
+    expDownloadAll: "Save Both (2 PNGs)",
+    expSavedAll: "Exported both 2x cards (01 Pulse + 02 Gear Roast)",
+    expCopied: "Copied to clipboard — ready to paste",
+    expCopyFallback: "Clipboard blocked by browser for local file:// — save PNG or right-click preview to copy",
+    expFocalTitle: "FOCAL SIGNATURE · 35MM EQ",
+    expPeakPrefix: "Peak",
+    expPeakHour: "Peak Window",
     tTrend: "Monthly Volume & Keeper Rate",
     dTrend: "Bars show total vs keepers, line shows keeper rate; click any bar to filter",
     tCalendar: "Annual Shooting Calendar",
     dCalendar: "Darker cells mean more shots; click any active day to inspect",
     tFocal: "Focal Length Usage & Keeper Rate",
     dFocal: "7 standard FOV tiers smooth out APS-C crop shifts; click any lens below to inspect zoom heatmap",
+    dFocalAperture: "Shot distribution & keeper rate across aperture stops; hover bars for median ISO & high-ISO (≥3200) share",
     eq35: "35mm Eq",
     physMm: "Physical mm",
     buckets: "7 Standard Tiers",
     exactMm: "Exact mm",
+    apertureSeg: "Aperture Stops",
+    colTopAperture: "Top F-Stop",
+    colMedianIso: "Median ISO",
+    tipTopAperture: "Top Aperture",
+    tipIso: "Median ISO",
+    tipHighIso: "High ISO (≥3200)",
     bUltra: "Ultra ≤20",
     bWide: "Wide 21-30",
     bStreet: "Street 31-44",
@@ -945,7 +1065,7 @@ function renderSectionHeaders() {
   document.getElementById("tCalendar").textContent = tr("tCalendar");
   document.getElementById("dCalendar").textContent = tr("dCalendar");
   document.getElementById("tFocal").textContent = tr("tFocal");
-  document.getElementById("dFocal").textContent = tr("dFocal");
+  document.getElementById("dFocal").textContent = state.focalGroup === "aperture" ? tr("dFocalAperture") : tr("dFocal");
   document.getElementById("tQuad").textContent = tr("tQuad");
   document.getElementById("dQuad").textContent = state.quadMode === "usage" ? tr("dQuadUsage") : tr("dQuadShare");
   document.getElementById("tTimeline").textContent = tr("tTimeline");
@@ -967,6 +1087,27 @@ function renderSectionHeaders() {
   document.getElementById("legendHour").innerHTML = legHtml;
 }
 
+function fmtFnum(f) {
+  if (!f || f <= 0) return "-";
+  const v = Math.round(Number(f) * 10) / 10;
+  return "f/" + (Number.isInteger(v) ? String(v) : v.toFixed(1));
+}
+
+function summarizeExposure(fnumMap, isoArr) {
+  let topFnum = "-", bestFCnt = 0;
+  if (fnumMap) {
+    fnumMap.forEach((c, fn) => { if (c > bestFCnt) { bestFCnt = c; topFnum = fmtFnum(fn); } });
+  }
+  let medianIso = "-", highIsoPct = 0;
+  if (isoArr && isoArr.length) {
+    const s = [...isoArr].sort((a, b) => a - b);
+    medianIso = String(s[Math.floor(s.length / 2)]);
+    const hi = s.filter(v => v >= 3200).length;
+    highIsoPct = hi / s.length * 100;
+  }
+  return { topFnum, medianIso, highIsoPct, hasIso: !!(isoArr && isoArr.length) };
+}
+
 function computeStats(rows) {
   const total = rows.length;
   let keepers = 0;
@@ -986,21 +1127,21 @@ function computeStats(rows) {
 
     const oi = r[2];
     let om = outingsMap.get(oi);
-    if (!om) { om = { shots: 0, keepers: 0, starSum: 0, ratedCnt: 0, focal: new Map() }; outingsMap.set(oi, om); }
+    if (!om) { om = { shots: 0, keepers: 0, starSum: 0, ratedCnt: 0, focal: new Map(), fnum: new Map(), isos: [] }; outingsMap.set(oi, om); }
     om.shots++;
     if (k) om.keepers++;
     if (rt > 0) { om.starSum += rt; om.ratedCnt++; }
 
     const li = r[4];
     let lm = lensMap.get(li);
-    if (!lm) { lm = { shots: 0, keepers: 0, starSum: 0, ratedCnt: 0, focal: new Map() }; lensMap.set(li, lm); }
+    if (!lm) { lm = { shots: 0, keepers: 0, starSum: 0, ratedCnt: 0, focal: new Map(), fnum: new Map(), isos: [] }; lensMap.set(li, lm); }
     lm.shots++;
     if (k) lm.keepers++;
     if (rt > 0) { lm.starSum += rt; lm.ratedCnt++; }
 
     const ci = r[3];
     let cm = camMap.get(ci);
-    if (!cm) { cm = { shots: 0, keepers: 0, starSum: 0, ratedCnt: 0, focal: new Map() }; camMap.set(ci, cm); }
+    if (!cm) { cm = { shots: 0, keepers: 0, starSum: 0, ratedCnt: 0, focal: new Map(), fnum: new Map(), isos: [] }; camMap.set(ci, cm); }
     cm.shots++;
     if (k) cm.keepers++;
     if (rt > 0) { cm.starSum += rt; cm.ratedCnt++; }
@@ -1013,16 +1154,32 @@ function computeStats(rows) {
       cm.focal.set(fl, (cm.focal.get(fl) || 0) + 1);
       om.focal.set(fl, (om.focal.get(fl) || 0) + 1);
     }
+    if (r[14] && r[14] > 0) {
+      const fn = Math.round(Number(r[14]) * 10) / 10;
+      lm.fnum.set(fn, (lm.fnum.get(fn) || 0) + 1);
+      cm.fnum.set(fn, (cm.fnum.get(fn) || 0) + 1);
+      om.fnum.set(fn, (om.fnum.get(fn) || 0) + 1);
+    }
+    if (r[15] && r[15] >= 1) {
+      const isoVal = Math.round(Number(r[15]));
+      lm.isos.push(isoVal);
+      cm.isos.push(isoVal);
+      om.isos.push(isoVal);
+    }
   }
 
   let topFocal = null, topFocalCnt = 0;
   focal35Counts.forEach((c, fl) => { if (c > topFocalCnt) { topFocalCnt = c; topFocal = fl; } });
 
-  let mvpLens = null, mvpScore = -1;
+  let mvpLens = null;
   lensMap.forEach((m, li) => {
     if (DATA.lenses[li] && DATA.lenses[li].name === "" && lensMap.size > 1) return;
-    if (m.keepers > mvpScore || (m.keepers === mvpScore && mvpLens && (m.keepers / m.shots) > (mvpLens.keepers / mvpLens.shots))) {
-      mvpScore = m.keepers;
+    const rate = m.shots ? (m.keepers / m.shots) : 0;
+    const bestRate = mvpLens && mvpLens.shots ? (mvpLens.keepers / mvpLens.shots) : -1;
+    const better = !mvpLens
+      || m.keepers > mvpLens.keepers
+      || (m.keepers === mvpLens.keepers && (rate > bestRate || (rate === bestRate && m.shots > mvpLens.shots)));
+    if (better) {
       mvpLens = { idx: li, ...m };
     }
   });
@@ -1062,6 +1219,16 @@ function renderKPIs(stats) {
     ? tr("kpiShotsSub", deduped.toLocaleString(), folded.toLocaleString())
     : tr("kpiShotsSubRaw", deduped.toLocaleString());
 
+  const unratedMode = stats.keepers === 0;
+  const mvpTitle = unratedMode ? tr("kpiTopLens") : tr("kpiMvp");
+  const mvpSub = stats.mvpLens
+    ? (unratedMode ? tr("kpiMvpShotsSub", stats.mvpLens.shots.toLocaleString()) : tr("kpiMvpSub", stats.mvpLens.keepers, mvpRate))
+    : "-";
+  const peakTitle = unratedMode ? tr("kpiTopOuting") : tr("kpiPeak");
+  const peakSub = stats.peakOuting
+    ? (unratedMode ? tr("kpiPeakShotsSub", stats.peakOuting.shots.toLocaleString()) : tr("kpiPeakSub", stats.peakOuting.keepers, stats.peakOuting.shots))
+    : "-";
+
   grid.innerHTML = `
     <div class="kpi-card">
       <div class="kpi-title">${shotsTitle}</div>
@@ -1084,14 +1251,14 @@ function renderKPIs(stats) {
       <div class="kpi-sub">${tr("kpiFocalSub", stats.topFocalPct.toFixed(1))}</div>
     </div>
     <div class="kpi-card clickable" id="kpiMvpCard">
-      <div class="kpi-title">${tr("kpiMvp")}</div>
+      <div class="kpi-title">${mvpTitle}</div>
       <div class="kpi-value sm">${escHtml(mvpName)}</div>
-      <div class="kpi-sub">${stats.mvpLens ? tr("kpiMvpSub", stats.mvpLens.keepers, mvpRate) : "-"}</div>
+      <div class="kpi-sub">${mvpSub}</div>
     </div>
     <div class="kpi-card clickable" id="kpiPeakCard">
-      <div class="kpi-title">${tr("kpiPeak")}</div>
+      <div class="kpi-title">${peakTitle}</div>
       <div class="kpi-value sm">${escHtml(peakName)}</div>
-      <div class="kpi-sub">${stats.peakOuting ? tr("kpiPeakSub", stats.peakOuting.keepers, stats.peakOuting.shots) : "-"}</div>
+      <div class="kpi-sub">${peakSub}</div>
     </div>
   `;
   if (stats.mvpLens) {
@@ -1144,7 +1311,7 @@ function renderDualAxisBars(container, items, opts = {}) {
     const ry = padT + ph - (d.rate / maxRate) * ph;
     pts.push(`${cx.toFixed(1)},${ry.toFixed(1)}`);
 
-    const tip = escHtml(`<b>${d.title || d.label}</b><br/>${tr("legShots")}: ${d.shots}<br/>${tr("legKeepers")}: ${d.keepers}<br/>${tr("legRate")}: ${d.rate.toFixed(1)}%`);
+    const tip = escHtml(`<b>${d.title || d.label}</b><br/>${tr("legShots")}: ${d.shots}<br/>${tr("legKeepers")}: ${d.keepers}<br/>${tr("legRate")}: ${d.rate.toFixed(1)}%${d.extraTip ? `<br/>${d.extraTip}` : ""}`);
     const clickAttr = d.clickVal ? ` data-click="${escHtml(d.clickVal)}" style="cursor:pointer"` : "";
     svg += `<g data-tip="${tip}"${clickAttr}>`;
     svg += `<rect x="${(cx - bw / 2).toFixed(1)}" y="${yAll.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="3" fill="var(--bar-muted-hover)"/>`;
@@ -1327,6 +1494,22 @@ function focalBucketId(mm) {
   return "super";
 }
 
+const FSTOP_BUCKETS = [
+  { id: "f14", lbl: "≤f/1.4", max: 1.55 },
+  { id: "f20", lbl: "f/1.6-2", max: 2.15 },
+  { id: "f28", lbl: "f/2.2-2.8", max: 3.05 },
+  { id: "f45", lbl: "f/3.2-4.5", max: 4.75 },
+  { id: "f80", lbl: "f/5-8", max: 8.5 },
+  { id: "f11", lbl: "≥f/9", max: Infinity }
+];
+
+function fstopBucketId(fn) {
+  for (let i = 0; i < FSTOP_BUCKETS.length; i++) {
+    if (fn <= FSTOP_BUCKETS[i].max) return FSTOP_BUCKETS[i].id;
+  }
+  return "f11";
+}
+
 function renderFocalChart(rows) {
   const mSeg = document.getElementById("focalModeSeg");
   mSeg.innerHTML = "";
@@ -1337,16 +1520,47 @@ function renderFocalChart(rows) {
     b.onclick = () => { state.focalMode = v; renderFocalChart(rows); };
     mSeg.appendChild(b);
   });
+  mSeg.style.display = state.focalGroup === "aperture" ? "none" : "inline-flex";
 
   const gSeg = document.getElementById("focalGroupSeg");
   gSeg.innerHTML = "";
-  [["buckets", "buckets"], ["exact", "exactMm"]].forEach(([v, k]) => {
+  [["buckets", "buckets"], ["exact", "exactMm"], ["aperture", "apertureSeg"]].forEach(([v, k]) => {
     const b = document.createElement("button");
     b.className = state.focalGroup === v ? "active" : "";
     b.textContent = tr(k);
-    b.onclick = () => { state.focalGroup = v; renderFocalChart(rows); };
+    b.onclick = () => {
+      state.focalGroup = v;
+      document.getElementById("dFocal").textContent = v === "aperture" ? tr("dFocalAperture") : tr("dFocal");
+      renderFocalChart(rows);
+    };
     gSeg.appendChild(b);
   });
+
+  if (state.focalGroup === "aperture") {
+    const fMap = new Map();
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      const fn = r[14];
+      if (!fn || fn <= 0) continue;
+      const key = fstopBucketId(fn);
+      let m = fMap.get(key);
+      if (!m) { m = { shots: 0, keepers: 0, isos: [] }; fMap.set(key, m); }
+      m.shots++;
+      if (isKeeper(r, state.thresh)) m.keepers++;
+      if (r[15] && r[15] >= 1) m.isos.push(r[15]);
+    }
+    const items = [];
+    FSTOP_BUCKETS.forEach(bk => {
+      const m = fMap.get(bk.id);
+      if (m) {
+        const exp = summarizeExposure(null, m.isos);
+        const extraTip = exp.hasIso ? `${tr("tipIso")}: ${exp.medianIso} · ${tr("tipHighIso")}: ${exp.highIsoPct.toFixed(0)}%` : "";
+        items.push({ label: bk.lbl, title: bk.lbl, shots: m.shots, keepers: m.keepers, rate: m.keepers / m.shots * 100, extraTip });
+      }
+    });
+    renderDualAxisBars(document.getElementById("focalChart"), items, { width: 520, height: 320, fontSize: 10.5 });
+    return;
+  }
 
   const idxField = state.focalMode === "eq35" ? 6 : 7;
   const map = new Map();
@@ -1356,18 +1570,30 @@ function renderFocalChart(rows) {
     if (!fl || fl <= 0) continue;
     const key = state.focalGroup === "buckets" ? focalBucketId(fl) : String(Math.round(fl));
     let m = map.get(key);
-    if (!m) { m = { shots: 0, keepers: 0 }; map.set(key, m); }
+    if (!m) { m = { shots: 0, keepers: 0, fnum: new Map(), isos: [] }; map.set(key, m); }
     m.shots++;
     if (isKeeper(r, state.thresh)) m.keepers++;
+    if (r[14] && r[14] > 0) {
+      const fn = Math.round(Number(r[14]) * 10) / 10;
+      m.fnum.set(fn, (m.fnum.get(fn) || 0) + 1);
+    }
+    if (r[15] && r[15] >= 1) m.isos.push(r[15]);
   }
 
   let items = [];
+  const _expTip = m => {
+    const exp = summarizeExposure(m.fnum, m.isos);
+    const parts = [];
+    if (exp.topFnum !== "-") parts.push(`${tr("tipTopAperture")}: ${exp.topFnum}`);
+    if (exp.hasIso) parts.push(`${tr("tipIso")}: ${exp.medianIso}`);
+    return parts.join(" · ");
+  };
   if (state.focalGroup === "buckets") {
     STD_BUCKETS.forEach(bk => {
       const m = map.get(bk.id);
       if (m) {
         const lbl = tr(bk.key);
-        items.push({ label: lbl, title: lbl + " mm", shots: m.shots, keepers: m.keepers, rate: m.keepers / m.shots * 100 });
+        items.push({ label: lbl, title: lbl + " mm", shots: m.shots, keepers: m.keepers, rate: m.keepers / m.shots * 100, extraTip: _expTip(m) });
       }
     });
   } else {
@@ -1376,7 +1602,7 @@ function renderFocalChart(rows) {
       .slice(0, 16)
       .sort((a, b) => Number(a[0]) - Number(b[0]));
     items = topExact.map(([mm, m]) => ({
-      label: mm + "mm", title: mm + " mm", shots: m.shots, keepers: m.keepers, rate: m.keepers / m.shots * 100
+      label: mm + "mm", title: mm + " mm", shots: m.shots, keepers: m.keepers, rate: m.keepers / m.shots * 100, extraTip: _expTip(m)
     }));
   }
   renderDualAxisBars(document.getElementById("focalChart"), items, { width: 520, height: 320, fontSize: 10.5 });
@@ -1409,7 +1635,7 @@ function computeLensServiceStats(rows) {
         name: lensDisplay(li),
         shots: 0, keepers: 0, starSum: 0, ratedCnt: 0,
         datesSet: new Set(), gearsSet: new Set(),
-        focal: new Map(), monthStats: new Map()
+        focal: new Map(), fnum: new Map(), isos: [], monthStats: new Map()
       };
       lensMap.set(li, lm);
     }
@@ -1424,6 +1650,11 @@ function computeLensServiceStats(rows) {
       const fl = Math.round(r[6]);
       lm.focal.set(fl, (lm.focal.get(fl) || 0) + 1);
     }
+    if (r[14] && r[14] > 0) {
+      const fn = Math.round(Number(r[14]) * 10) / 10;
+      lm.fnum.set(fn, (lm.fnum.get(fn) || 0) + 1);
+    }
+    if (r[15] && r[15] >= 1) lm.isos.push(r[15]);
     const ym = d.slice(0, 7);
     let ms = lm.monthStats.get(ym);
     if (!ms) { ms = { shots: 0, keepers: 0 }; lm.monthStats.set(ym, ms); }
@@ -1477,6 +1708,7 @@ function computeLensServiceStats(rows) {
     let bestF = 0;
     lm.focal.forEach((c, fl) => { if (c > bestF) { bestF = c; topFocal = fl + "mm"; } });
 
+    const exp = summarizeExposure(lm.fnum, lm.isos);
     items.set(li, {
       idx: li,
       name: lm.name,
@@ -1485,6 +1717,10 @@ function computeLensServiceStats(rows) {
       rate,
       avgStar: lm.ratedCnt ? (lm.starSum / lm.ratedCnt).toFixed(1) : "-",
       topFocal,
+      topFnum: exp.topFnum,
+      medianIso: exp.medianIso,
+      highIsoPct: exp.highIsoPct,
+      hasIso: exp.hasIso,
       firstDate,
       lastDate,
       usedDays,
@@ -1982,13 +2218,18 @@ function renderRankings(rowsBase, stats, lensSvc) {
       let bestC = 0;
       m.focal.forEach((c, fl) => { if (c > bestC) { bestC = c; topFl = fl + "mm"; } });
       const name = state.rankTab === "camera" ? DATA.cameras[idx] : DATA.outings[idx].name;
+      const exp = summarizeExposure(m.fnum, m.isos);
       list.push({
         idx, name,
         shots: m.shots,
         keepers: m.keepers,
         rate: m.shots ? (m.keepers / m.shots * 100) : 0,
         avgStar: m.ratedCnt ? (m.starSum / m.ratedCnt).toFixed(1) : "-",
-        topFocal: topFl
+        topFocal: topFl,
+        topFnum: exp.topFnum,
+        medianIso: exp.medianIso,
+        highIsoPct: exp.highIsoPct,
+        hasIso: exp.hasIso
       });
     });
   }
@@ -2016,6 +2257,7 @@ function renderRankings(rowsBase, stats, lensSvc) {
     `<th class="num">${tr("colShots")}</th>
     <th class="num">${tr("colKeepers")}</th><th class="num">${tr("colRate")}</th>
     <th class="num">${tr("colAvgStar")}</th><th class="num">${tr("colTopFocal")}</th>
+    <th class="num">${tr("colTopAperture")}</th><th class="num">${tr("colMedianIso")}</th>
   </tr></thead><tbody>`;
 
   list.slice(0, 60).forEach((item, i) => {
@@ -2055,6 +2297,8 @@ function renderRankings(rowsBase, stats, lensSvc) {
       </td>
       <td class="num">${item.avgStar}</td>
       <td class="num" style="color:var(--text-muted)">${item.topFocal}</td>
+      <td class="num" style="color:var(--text-muted)">${item.topFnum || "-"}</td>
+      <td class="num" style="color:var(--text-muted)" ${item.hasIso ? `data-tip="${escHtml(`${tr("tipHighIso")}: ${item.highIsoPct.toFixed(0)}%`)}"` : ""}>${item.medianIso || "-"}</td>
     </tr>`;
   });
   html += `</tbody></table>`;
@@ -2274,31 +2518,330 @@ function renderHealthFooter() {
   `;
 }
 
-function exportWrappedPng() {
-  const rows = getFilteredRows();
+const POSTER_THEMES = {
+  darkroom: {
+    bg: "#0B0D11", glow: "rgba(232,93,63,0.24)", frameBorder: "rgba(255,255,255,0.20)",
+    cardBg: "#151922", cardBorder: "rgba(255,255,255,0.10)", textMain: "#F3F1EC",
+    textMute: "#9AA0AD", accent: "#E85D3F", accent2: "#F0A542",
+    pillBg: "rgba(232,93,63,0.16)", pillText: "#F0A542", barBg: "rgba(255,255,255,0.09)",
+    barFill: "rgba(240,165,66,0.45)", barPeak: "#E85D3F",
+    heat: ["#1D222D", "#583022", "#9A4329", "#CE5330", "#F4A641"],
+    cams: ["#E85D3F", "#F0A542", "#63B3ED", "#687082"],
+    roastBg: "rgba(232,93,63,0.10)", roastBorder: "rgba(232,93,63,0.34)"
+  },
+  paper: {
+    bg: "#F5F2EB", glow: "rgba(201,71,43,0.13)", frameBorder: "rgba(25,24,22,0.18)",
+    cardBg: "#FFFFFF", cardBorder: "rgba(25,24,22,0.10)", textMain: "#1B1B1D",
+    textMute: "#5D616B", accent: "#C9472B", accent2: "#C77710",
+    pillBg: "rgba(201,71,43,0.11)", pillText: "#B94126", barBg: "rgba(25,24,22,0.08)",
+    barFill: "rgba(201,71,43,0.36)", barPeak: "#C9472B",
+    heat: ["#EAE6DC", "#F4CBB9", "#E5967C", "#D26143", "#B5361B"],
+    cams: ["#C9472B", "#D68516", "#3182CE", "#8B909C"],
+    roastBg: "rgba(201,71,43,0.08)", roastBorder: "rgba(201,71,43,0.28)"
+  },
+  bw_dark: {
+    bg: "#09090B", glow: "rgba(255,255,255,0.08)", frameBorder: "rgba(255,255,255,0.24)",
+    cardBg: "#141417", cardBorder: "rgba(255,255,255,0.12)", textMain: "#FAFAFA",
+    textMute: "#9898A2", accent: "#FFFFFF", accent2: "#D4D4DC",
+    pillBg: "rgba(255,255,255,0.10)", pillText: "#F4F4F6", barBg: "rgba(255,255,255,0.10)",
+    barFill: "rgba(255,255,255,0.35)", barPeak: "#FFFFFF",
+    heat: ["#1C1C22", "#3A3A44", "#666672", "#A4A4B0", "#FFFFFF"],
+    cams: ["#FFFFFF", "#A1A1AA", "#52525B", "#323238"],
+    roastBg: "rgba(255,255,255,0.06)", roastBorder: "rgba(255,255,255,0.22)"
+  },
+  bw_light: {
+    bg: "#F6F6F7", glow: "rgba(20,20,22,0.06)", frameBorder: "rgba(20,20,22,0.22)",
+    cardBg: "#FFFFFF", cardBorder: "rgba(20,20,22,0.11)", textMain: "#111214",
+    textMute: "#6A6F7B", accent: "#141416", accent2: "#3A3D45",
+    pillBg: "#ECEDF1", pillText: "#141416", barBg: "rgba(20,20,22,0.08)",
+    barFill: "rgba(20,20,22,0.30)", barPeak: "#141416",
+    heat: ["#EAECEF", "#C8CCD4", "#8F95A3", "#4A4E59", "#111214"],
+    cams: ["#111214", "#5A5F6C", "#9CA2AE", "#D0D4DD"],
+    roastBg: "rgba(20,20,22,0.05)", roastBorder: "rgba(20,20,22,0.20)"
+  }
+};
+
+const POSTER_BUCKET_LABELS = [
+  { id: "ultra", lbl: "≤20" },
+  { id: "wide", lbl: "21-30" },
+  { id: "street", lbl: "31-44" },
+  { id: "std", lbl: "45-64" },
+  { id: "port", lbl: "65-115" },
+  { id: "tele", lbl: "116-250" },
+  { id: "super", lbl: ">250" }
+];
+
+const exportState = { theme: null, page: "p1" };
+
+function computePosterMeta(rows) {
   const stats = computeStats(rows);
   const p = buildPersonaSummary(rows, stats);
-  const dark = state.theme === "dark";
+  const lensSvc = computeLensServiceStats(rows);
+  const yearSet = new Set();
+  const dayMap = new Map();
+  const bCounts = new Map(POSTER_BUCKET_LABELS.map(b => [b.id, 0]));
+  let focalTotal = 0;
+  let weekendShots = 0;
 
-  const W = 1080, H = 1440;
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    const d = DATA.dates[r[0]];
+    if (d && d.length >= 4) yearSet.add(d.slice(0, 4));
+    const k = isKeeper(r, state.thresh);
+    let dm = dayMap.get(d);
+    if (!dm) { dm = { date: d, shots: 0, keepers: 0 }; dayMap.set(d, dm); }
+    dm.shots++;
+    if (k) dm.keepers++;
+
+    const dt = new Date(d + "T12:00:00Z");
+    const dow = dt.getUTCDay();
+    if (dow === 0 || dow === 6) weekendShots++;
+
+    if (r[6] && r[6] > 0) {
+      const bid = focalBucketId(r[6]);
+      bCounts.set(bid, (bCounts.get(bid) || 0) + 1);
+      focalTotal++;
+    }
+  }
+
+  const yearsArr = Array.from(yearSet).sort();
+  const yearSpan = yearsArr.length > 1
+    ? `${yearsArr[0]} – ${yearsArr[yearsArr.length - 1]}`
+    : (yearsArr[0] || "-");
+  const calYear = (state.year !== "ALL" ? state.year : (yearsArr[yearsArr.length - 1] || String(new Date().getFullYear())));
+
+  let calActiveDays = 0, calMaxShots = 0, busiestDay = null;
+  dayMap.forEach(dm => {
+    if (!busiestDay || dm.shots > busiestDay.shots || (dm.shots === busiestDay.shots && dm.keepers > busiestDay.keepers)) {
+      busiestDay = dm;
+    }
+    if (dm.date.startsWith(calYear + "-")) {
+      calActiveDays++;
+      if (dm.shots > calMaxShots) calMaxShots = dm.shots;
+    }
+  });
+  calMaxShots = Math.max(1, calMaxShots);
+
+  // Camera breakdown (sorted by shots desc)
+  const camList = Array.from(stats.camMap.entries())
+    .map(([ci, m]) => ({
+      name: DATA.cameras[ci] || "-",
+      shots: m.shots,
+      keepers: m.keepers,
+      share: stats.total ? (m.shots / stats.total * 100) : 0,
+      rate: m.shots ? (m.keepers / m.shots * 100) : 0
+    }))
+    .sort((a, b) => b.shots - a.shots);
+
+  // Lens Hall of Fame & Roast: best, worst/dust, longest-serving
+  const allLenses = Array.from(lensSvc.items.values());
+  const namedLenses = allLenses.filter(it => it.name !== "");
+  const lensPool = namedLenses.length ? namedLenses : allLenses;
+  const calSpanDays = it => {
+    const t0 = new Date(it.firstDate + "T00:00:00Z").getTime();
+    const t1 = new Date(it.lastDate + "T00:00:00Z").getTime();
+    return Math.max(1, Math.round((t1 - t0) / 86400000) + 1);
+  };
+
+  let bestLens = null;
+  if (stats.mvpLens && lensSvc.items.has(stats.mvpLens.idx)) {
+    bestLens = lensSvc.items.get(stats.mvpLens.idx);
+  } else if (lensPool.length) {
+    bestLens = [...lensPool].sort((a, b) => b.keepers - a.keepers || b.shots - a.shots)[0];
+  }
+
+  let worstLens = null;
+  let worstKind = "none";
+  const otherLenses = lensPool.filter(it => !bestLens || it.idx !== bestLens.idx);
+  if (otherLenses.length > 0) {
+    const samplePref = otherLenses.filter(it => it.shots >= 5);
+    const candidates = samplePref.length ? samplePref : otherLenses;
+    if (stats.keepers > 0) {
+      const dustIdle = [...candidates].filter(it => it.afterDays >= 20 || it.status === "retired")
+        .sort((a, b) => b.afterDays - a.afterDays || a.rate - b.rate);
+      const lowYield = [...candidates].sort((a, b) => a.rate - b.rate || b.shots - a.shots);
+      if (lowYield[0].rate < (bestLens ? bestLens.rate * 0.65 : 100)) {
+        worstLens = lowYield[0];
+        worstKind = "low_yield";
+      } else if (dustIdle.length) {
+        worstLens = dustIdle[0];
+        worstKind = "dust";
+      } else {
+        worstLens = lowYield[0];
+        worstKind = "low_yield";
+      }
+    } else {
+      worstLens = [...candidates].sort((a, b) => b.afterDays - a.afterDays || a.dayRate - b.dayRate || a.shots - b.shots)[0];
+      worstKind = "dust";
+    }
+  }
+
+  let longestLens = null;
+  let longestCalDays = 0;
+  if (lensPool.length) {
+    longestLens = [...lensPool].sort((a, b) => {
+      const dc = calSpanDays(b) - calSpanDays(a);
+      if (dc !== 0) return dc;
+      return b.usedDays - a.usedDays || b.shots - a.shots;
+    })[0];
+    longestCalDays = calSpanDays(longestLens);
+  }
+
+  const focalBins = POSTER_BUCKET_LABELS.map(b => {
+    const cnt = bCounts.get(b.id) || 0;
+    const pct = focalTotal ? (cnt / focalTotal * 100) : 0;
+    return { id: b.id, lbl: b.lbl, count: cnt, pct };
+  });
+  let peakBin = focalBins[0];
+  focalBins.forEach(b => { if (b.count > peakBin.count) peakBin = b; });
+
+  const weekendPct = stats.total ? (weekendShots / stats.total * 100) : 0;
+  const zh = state.lang === "zh";
+  const wastePct = (100 - stats.rate).toFixed(1);
+  let verdictP1 = "";
+  if (stats.keepers === 0) {
+    verdictP1 = zh
+      ? `狂按 ${stats.total.toLocaleString()} 次快门却 0 打星——大概是“直出即永恒”派。`
+      : `${stats.total.toLocaleString()} shutters pressed with 0 stars — pure unrated commitment.`;
+  } else if (stats.rate < 10) {
+    verdictP1 = zh
+      ? `今年把 ${wastePct}% 的快门空间献给了试错与存储卡厂商，废片堆里淘真金。`
+      : `${wastePct}% of shots funded storage companies — hunting gold inside raw volume.`;
+  } else if (stats.rate >= 28 && stats.total >= 50) {
+    const perKeeper = Math.max(1, Math.round(stats.total / Math.max(1, stats.keepers)));
+    verdictP1 = zh
+      ? `平均每 ${perKeeper} 次快门就稳出 1 张打星佳作——这很克制，也很狠。`
+      : `1 keeper every ${perKeeper} clicks on average — disciplined and lethal.`;
+  } else if (busiestDay && busiestDay.shots >= 300) {
+    verdictP1 = zh
+      ? `${busiestDay.date} 单日狂按 ${busiestDay.shots.toLocaleString()} 次快门，食指已申请工伤。`
+      : `${busiestDay.shots.toLocaleString()} clicks in one day (${busiestDay.date}) — RIP shutter finger.`;
+  } else {
+    verdictP1 = zh
+      ? `累计活跃 ${stats.activeDays} 天（${Math.round(weekendPct)}% 拍在周末），生活总算没被工作偷光。`
+      : `${stats.activeDays} active shooting days (${Math.round(weekendPct)}% on weekends).`;
+  }
+
+  function cleanPosterLensName(name) {
+    if (!name) return tr("unknownLens");
+    if (/E-Mount,\s*T-Mount/i.test(name)) return zh ? "E口手动/转接" : "E-Mount Manual";
+    return name.replace(/\|.*$/i, "").replace(/\s+/g, " ").trim();
+  }
+
+  let verdictP2 = "";
+  if (worstLens && worstKind === "dust" && worstLens.afterDays >= 15) {
+    verdictP2 = zh
+      ? `${cleanPosterLensName(worstLens.name)} 已连续缺席 ${worstLens.afterDays} 个拍摄日，再不出勤建议改名“防潮箱神兽”。`
+      : `${cleanPosterLensName(worstLens.name)} sat idle for ${worstLens.afterDays} shooting days — dry-cabinet trophy unlocked.`;
+  } else if (worstLens && stats.keepers > 0 && bestLens && worstLens.rate < bestLens.rate * 0.5) {
+    verdictP2 = zh
+      ? `${cleanPosterLensName(bestLens.name)} 狂砍 ${bestLens.rate.toFixed(1)}% 出片率，而 ${cleanPosterLensName(worstLens.name)} 仅 ${worstLens.rate.toFixed(1)}%——差距有点扎心。`
+      : `${cleanPosterLensName(bestLens.name)} hit ${bestLens.rate.toFixed(1)}% keeper rate vs ${worstLens.rate.toFixed(1)}% on ${cleanPosterLensName(worstLens.name)}.`;
+  } else if (longestLens && longestCalDays >= 30) {
+    verdictP2 = zh
+      ? `流水的新欢，铁打的 ${cleanPosterLensName(longestLens.name)}——从 ${longestLens.firstDate} 一直陪你拍到 ${longestLens.lastDate}。`
+      : `Through seasons changed, ${cleanPosterLensName(longestLens.name)} stayed on duty for ${longestCalDays} days.`;
+  } else {
+    verdictP2 = zh
+      ? `${peakBin.lbl}mm 视角占走 ${Math.round(peakBin.pct)}% 快门，这大概就是你的“摄影本命视线”。`
+      : `${peakBin.lbl}mm captured ${Math.round(peakBin.pct)}% of your frames — your signature field of view.`;
+  }
+
+  return {
+    stats, persona: p, yearSpan, calYear, dayMap, calActiveDays, calMaxShots, busiestDay,
+    camList, bestLens, worstLens, worstKind, longestLens, longestCalDays,
+    focalBins, peakBin, focalTotal, verdictP1, verdictP2, weekendPct
+  };
+}
+
+function drawWrappedText(ctx, text, x, y, maxW, lineH, maxLines, weight, px, family) {
+  const raw = String(text == null ? "-" : text);
+  ctx.font = `${weight} ${px}px ${family}`;
+  const chars = Array.from(raw);
+  const lines = [];
+  let cur = "";
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i];
+    const cand = cur + ch;
+    if (ctx.measureText(cand).width > maxW && cur.length > 0) {
+      if (lines.length + 1 >= maxLines) {
+        let trimmed = cur;
+        while (ctx.measureText(trimmed + "…").width > maxW && trimmed.length > 1) trimmed = trimmed.slice(0, -1);
+        lines.push(trimmed + "…");
+        cur = "";
+        break;
+      }
+      lines.push(cur);
+      cur = ch === " " ? "" : ch;
+    } else {
+      cur = cand;
+    }
+  }
+  if (cur) lines.push(cur);
+  lines.forEach((ln, idx) => ctx.fillText(ln, x, y + idx * lineH));
+  return lines.length;
+}
+
+function drawFittedText(ctx, text, x, y, maxW, weight, basePx, family, align = "left") {
+  const raw = String(text == null ? "-" : text);
+  let px = basePx;
+  const minPx = Math.max(14, Math.round(basePx * 0.72));
+  ctx.font = `${weight} ${px}px ${family}`;
+  while (ctx.measureText(raw).width > maxW && px > minPx) {
+    px -= 2;
+    ctx.font = `${weight} ${px}px ${family}`;
+  }
+  let disp = raw;
+  while (ctx.measureText(disp).width > maxW && disp.length > 2) {
+    disp = disp.slice(0, -2) + "…";
+  }
+  ctx.textAlign = align;
+  ctx.fillText(disp, x, y);
+  ctx.textAlign = "left";
+}
+
+function renderPosterToCanvas(opts = {}) {
+  const rows = getFilteredRows();
+  const meta = computePosterMeta(rows);
+  const { stats, persona: p, yearSpan } = meta;
+  const themeKey = (opts.theme && POSTER_THEMES[opts.theme])
+    ? opts.theme
+    : (state.theme === "dark" ? "darkroom" : "paper");
+  const th = POSTER_THEMES[themeKey];
+  const page = opts.page === "p2" ? "p2" : "p1";
+
+  const W = 1080, H = 1440, SCALE = 2;
   const c = document.createElement("canvas");
-  c.width = W; c.height = H;
+  c.width = W * SCALE;
+  c.height = H * SCALE;
   const ctx = c.getContext("2d");
+  ctx.scale(SCALE, SCALE);
 
-  ctx.fillStyle = dark ? "#0c0e12" : "#f6f4ef";
+  const FONT_SANS = '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
+  const FONT_MONO = 'ui-monospace, "Cascadia Mono", "SFMono-Regular", Consolas, monospace';
+  const zh = state.lang === "zh";
+
+  ctx.fillStyle = th.bg;
   ctx.fillRect(0, 0, W, H);
-  const grad = ctx.createRadialGradient(W * 0.85, H * 0.14, 40, W * 0.85, H * 0.14, 620);
-  grad.addColorStop(0, dark ? "rgba(232,93,63,0.28)" : "rgba(201,71,43,0.16)");
+  const grad = ctx.createRadialGradient(W * 0.84, H * 0.12, 30, W * 0.84, H * 0.12, 640);
+  grad.addColorStop(0, th.glow);
   grad.addColorStop(1, "transparent");
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, W, H);
 
-  const textMain = dark ? "#f3f1ec" : "#1b1b1d";
-  const textMute = dark ? "#9aa0ad" : "#5d616b";
-  const cardBg = dark ? "#181c24" : "#ffffff";
-  const border = dark ? "rgba(255,255,255,0.10)" : "rgba(20,20,20,0.10)";
-  const accent = dark ? "#e85d3f" : "#c9472b";
-  const accent2 = dark ? "#f0a542" : "#d68516";
+  // Viewfinder L-corner brackets
+  const m = 42, arm = 22;
+  ctx.strokeStyle = th.frameBorder;
+  ctx.lineWidth = 2;
+  [
+    [m, m, 1, 1], [W - m, m, -1, 1], [m, H - m, 1, -1], [W - m, H - m, -1, -1]
+  ].forEach(([cx, cy, dx, dy]) => {
+    ctx.beginPath();
+    ctx.moveTo(cx, cy + dy * arm);
+    ctx.lineTo(cx, cy);
+    ctx.lineTo(cx + dx * arm, cy);
+    ctx.stroke();
+  });
 
   const roundRect = (x, y, w, h, r) => {
     ctx.beginPath();
@@ -2310,87 +2853,536 @@ function exportWrappedPng() {
     ctx.closePath();
   };
 
-  ctx.fillStyle = accent;
-  ctx.beginPath(); ctx.arc(92, 104, 12, 0, Math.PI * 2); ctx.fill();
-  ctx.fillStyle = textMain;
-  ctx.font = "800 42px sans-serif";
-  ctx.fillText("lens-note · " + (state.lang === "zh" ? "镜头笔记" : "Photo Recap"), 122, 118);
+  const padX = 74;
+  const CW = W - padX * 2;
+  let curY = 98;
 
-  ctx.fillStyle = accent2;
-  ctx.font = "700 32px sans-serif";
-  ctx.fillText(p.scopeLabel, 80, 186);
+  // Header bar (Card 01/02 badge + year pill + scope subtitle)
+  ctx.fillStyle = th.accent;
+  ctx.beginPath();
+  ctx.arc(padX + 10, curY - 12, 10, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = th.textMain;
+  ctx.font = `800 35px ${FONT_SANS}`;
+  ctx.fillText("lens-note · " + (zh ? "镜头笔记" : "Photo Recap"), padX + 34, curY);
 
-  const bigCards = [
-    [state.burstFold ? tr("kpiShots") : tr("kpiShotsRaw"), stats.total.toLocaleString(), textMain],
-    [tr("kpiKeepers"), stats.keepers.toLocaleString(), accent2],
-    [tr("colRate"), stats.rate.toFixed(1) + "%", accent]
-  ];
-  bigCards.forEach(([k, v, col], idx) => {
-    const bx = 80 + idx * 314, by = 240, bw = 294, bh = 185;
-    roundRect(bx, by, bw, bh, 22);
-    ctx.fillStyle = cardBg; ctx.fill();
-    ctx.strokeStyle = border; ctx.lineWidth = 2; ctx.stroke();
-    ctx.fillStyle = textMute; ctx.font = "600 24px sans-serif";
-    ctx.fillText(k, bx + 28, by + 56);
-    ctx.fillStyle = col; ctx.font = "800 58px monospace";
-    ctx.fillText(v, bx + 28, by + 138);
-  });
+  const badgeText = `${page === "p1" ? "01/02" : "02/02"} · ${yearSpan}`;
+  ctx.font = `700 20px ${FONT_MONO}`;
+  const spanW = ctx.measureText(badgeText).width + 32;
+  roundRect(W - padX - spanW, curY - 31, spanW, 40, 20);
+  ctx.fillStyle = th.cardBg;
+  ctx.fill();
+  ctx.strokeStyle = th.cardBorder;
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ctx.fillStyle = th.textMute;
+  ctx.textAlign = "center";
+  ctx.fillText(badgeText, W - padX - spanW / 2, curY - 4);
+  ctx.textAlign = "left";
 
-  ctx.fillStyle = textMute; ctx.font = "600 24px sans-serif";
-  ctx.fillText(state.lang === "zh" ? "年度摄影关键词" : "PHOTOGRAPHER TAGS", 80, 495);
-  let tx = 80, ty = 528;
-  ctx.font = "700 26px sans-serif";
-  p.tags.forEach(tg => {
-    const tw = ctx.measureText(tg).width + 48;
-    if (tx + tw > W - 80) { tx = 80; ty += 66; }
-    roundRect(tx, ty, tw, 50, 25);
-    ctx.fillStyle = dark ? "rgba(232,93,63,0.18)" : "rgba(201,71,43,0.12)";
+  curY += 56;
+  ctx.fillStyle = th.accent2;
+  drawFittedText(
+    ctx,
+    `${p.scopeLabel} · ${page === "p1" ? (zh ? "战绩与热力脉搏" : "PULSE & CAMERA MIX") : (zh ? "器材红黑榜与焦段" : "GEAR ROAST & FOCAL DNA")}`,
+    padX, curY, CW, "700", 26, FONT_SANS
+  );
+
+  curY += 32;
+
+  if (page === "p1") {
+    // Row 1 (strictly: Shots, Rated Keepers, Keeper Rate)
+    const folded = (DATA.health && DATA.health.burst_folded_shots) || 0;
+    const rateNote = stats.keepers === 0
+      ? (zh ? "暂无打星记录" : "Unrated library")
+      : (stats.rate >= 25 ? (zh ? "快门狙击手" : "Precision sniper") : (stats.rate < 10 ? (zh ? "重在参与型" : "Volume hunter") : (zh ? "稳健输出型" : "Steady keeper")));
+    const keeperSub = stats.keepers === 0
+      ? (zh ? "等待打星解锁" : "Rate to unlock")
+      : (zh ? `约 ${Math.max(1, Math.round(stats.total / stats.keepers))} 张出 1 张` : `1 keeper / ${Math.max(1, Math.round(stats.total / stats.keepers))} shots`);
+    const shotSub = folded > 0 && state.burstFold
+      ? (zh ? `活跃 ${stats.activeDays} 天 · 折叠 ${folded} 连拍` : `${stats.activeDays} days · ${folded} folded`)
+      : (zh ? `跨越 ${stats.activeDays} 个拍摄日` : `${stats.activeDays} active days`);
+
+    const row1 = [
+      [zh ? "拍摄张数" : "Total Shots", stats.total.toLocaleString(), shotSub, th.textMain],
+      [zh ? "打星出片数" : "Keepers", stats.keepers.toLocaleString(), keeperSub, th.accent2],
+      [zh ? "出片率" : "Keeper Rate", stats.rate.toFixed(1) + "%", rateNote, th.accent]
+    ];
+    const gap3 = 20, bw3 = (CW - gap3 * 2) / 3, bh3 = 186;
+    row1.forEach(([k, v, sub, col], idx) => {
+      const bx = padX + idx * (bw3 + gap3);
+      roundRect(bx, curY, bw3, bh3, 20);
+      ctx.fillStyle = th.cardBg; ctx.fill();
+      ctx.strokeStyle = th.cardBorder; ctx.lineWidth = 1.5; ctx.stroke();
+      ctx.fillStyle = th.textMute;
+      drawFittedText(ctx, k, bx + 24, curY + 46, bw3 - 48, "600", 21, FONT_SANS);
+      ctx.fillStyle = col;
+      drawFittedText(ctx, v, bx + 24, curY + 114, bw3 - 48, "800", 52, FONT_MONO);
+      ctx.fillStyle = th.textMute;
+      drawFittedText(ctx, sub, bx + 24, curY + 156, bw3 - 48, "500", 16, FONT_SANS);
+    });
+    curY += bh3 + 26;
+
+    // Calendar Heatmap Card (53-week annual matrix)
+    const heatCardH = 310;
+    roundRect(padX, curY, CW, heatCardH, 22);
+    ctx.fillStyle = th.cardBg; ctx.fill();
+    ctx.strokeStyle = th.cardBorder; ctx.lineWidth = 1.5; ctx.stroke();
+
+    ctx.fillStyle = th.textMain;
+    ctx.font = `700 22px ${FONT_SANS}`;
+    ctx.fillText(zh ? `${meta.calYear} 拍摄日历热力图` : `${meta.calYear} SHOOTING HEATMAP`, padX + 28, curY + 42);
+
+    const highLabel = meta.busiestDay
+      ? (zh ? `最肝单日: ${meta.busiestDay.date} (${meta.busiestDay.shots}张)` : `Peak Day: ${meta.busiestDay.date} (${meta.busiestDay.shots})`)
+      : "-";
+    ctx.fillStyle = th.accent2;
+    drawFittedText(ctx, highLabel, padX + CW - 28, curY + 42, 420, "700", 18, FONT_MONO, "right");
+
+    const jan1 = new Date(`${meta.calYear}-01-01T00:00:00Z`);
+    const dec31 = new Date(`${meta.calYear}-12-31T00:00:00Z`);
+    const startDow = (jan1.getUTCDay() + 6) % 7;
+    const totalWeeks = Math.ceil(((dec31 - jan1) / 86400000 + 1 + startDow) / 7);
+    const hmPadL = padX + 46;
+    const hmAvailW = CW - 74;
+    const step = Math.floor(hmAvailW / Math.max(1, totalWeeks));
+    const cell = Math.max(9, step - 3);
+    const hmStartX = hmPadL + Math.floor((hmAvailW - totalWeeks * step) / 2);
+    const hmTop = curY + 86;
+
+    const seenM = new Set();
+    for (let dt = new Date(jan1); dt <= dec31; dt.setUTCDate(dt.getUTCDate() + 1)) {
+      const doy = Math.round((dt - jan1) / 86400000);
+      const tidx = doy + startDow;
+      const wk = Math.floor(tidx / 7);
+      const dow = tidx % 7;
+      const cx = hmStartX + wk * step;
+      const cy = hmTop + dow * step;
+
+      const mo = dt.getUTCMonth() + 1;
+      if (!seenM.has(mo) && dt.getUTCDate() <= 7 && (mo === 1 || mo === 4 || mo === 7 || mo === 10)) {
+        seenM.add(mo);
+        ctx.fillStyle = th.textMute;
+        ctx.font = `600 13px ${FONT_MONO}`;
+        ctx.fillText(String(mo).padStart(2, "0") + (zh ? "月" : "M"), cx, hmTop - 10);
+      }
+
+      const ds = dt.toISOString().slice(0, 10);
+      const info = meta.dayMap.get(ds);
+      let lv = 0;
+      if (info) {
+        const r = info.shots / meta.calMaxShots;
+        lv = r > 0.75 ? 4 : r > 0.45 ? 3 : r > 0.2 ? 2 : 1;
+      }
+      roundRect(cx, cy, cell, cell, 3);
+      ctx.fillStyle = th.heat[lv];
+      ctx.fill();
+      if (meta.busiestDay && ds === meta.busiestDay.date) {
+        roundRect(cx - 1.5, cy - 1.5, cell + 3, cell + 3, 4);
+        ctx.strokeStyle = th.accent2;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.fillStyle = th.cardBg;
+        ctx.beginPath();
+        ctx.arc(cx + cell / 2, cy + cell / 2, Math.max(2, cell * 0.2), 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    [["M", 0], ["W", 2], ["F", 4]].forEach(([lbl, dow]) => {
+      ctx.fillStyle = th.textMute;
+      ctx.font = `600 13px ${FONT_MONO}`;
+      ctx.fillText(lbl, padX + 26, hmTop + dow * step + cell - 1);
+    });
+
+    const hmFootY = curY + heatCardH - 26;
+    ctx.fillStyle = th.textMute;
+    ctx.font = `500 17px ${FONT_SANS}`;
+    ctx.fillText(
+      zh ? `${meta.calYear} 共活跃 ${meta.calActiveDays} 天 · 周末快门占 ${Math.round(meta.weekendPct)}%` : `${meta.calActiveDays} active days in ${meta.calYear} · ${Math.round(meta.weekendPct)}% weekend`,
+      padX + 28, hmFootY
+    );
+    // Mini heat legend on right
+    let lx = padX + CW - 28 - 5 * 18;
+    ctx.font = `500 14px ${FONT_SANS}`;
+    ctx.textAlign = "right";
+    ctx.fillText(tr("less"), lx - 8, hmFootY);
+    ctx.textAlign = "left";
+    for (let lv = 0; lv < 5; lv++) {
+      roundRect(lx + lv * 18, hmFootY - 12, 13, 13, 3);
+      ctx.fillStyle = th.heat[lv];
+      ctx.fill();
+    }
+    curY += heatCardH + 26;
+
+    // Camera Body Summary Card
+    const camCardH = 296;
+    roundRect(padX, curY, CW, camCardH, 22);
+    ctx.fillStyle = th.cardBg; ctx.fill();
+    ctx.strokeStyle = th.cardBorder; ctx.lineWidth = 1.5; ctx.stroke();
+
+    ctx.fillStyle = th.textMain;
+    ctx.font = `700 22px ${FONT_SANS}`;
+    ctx.fillText(zh ? `机身使用总结（共 ${meta.camList.length} 台设备）` : `CAMERA LINEUP (${meta.camList.length} BODIES)`, padX + 28, curY + 42);
+
+    const leadCam = meta.camList[0];
+    if (leadCam) {
+      ctx.fillStyle = th.accent2;
+      drawFittedText(
+        ctx,
+        `${zh ? "绝对主力" : "Lead"}: ${leadCam.name}`,
+        padX + CW - 28, curY + 42, 420, "700", 18, FONT_SANS, "right"
+      );
+    }
+
+    // Stacked camera share bar
+    const camsDisplay = [];
+    meta.camList.slice(0, 3).forEach((cm, i) => camsDisplay.push({ ...cm, color: th.cams[i % th.cams.length] }));
+    if (meta.camList.length > 3) {
+      const rest = meta.camList.slice(3);
+      const rShots = rest.reduce((s, x) => s + x.shots, 0);
+      const rKeep = rest.reduce((s, x) => s + x.keepers, 0);
+      camsDisplay.push({
+        name: zh ? `其余 ${rest.length} 台设备` : `${rest.length} Other Bodies`,
+        shots: rShots,
+        keepers: rKeep,
+        share: stats.total ? (rShots / stats.total * 100) : 0,
+        rate: rShots ? (rKeep / rShots * 100) : 0,
+        color: th.cams[3]
+      });
+    }
+
+    const segY = curY + 68, segH = 20, segW = CW - 56;
+    roundRect(padX + 28, segY, segW, segH, 10);
+    ctx.fillStyle = th.barBg;
     ctx.fill();
-    ctx.fillStyle = accent2;
-    ctx.fillText(tg, tx + 24, ty + 34);
-    tx += tw + 16;
+    ctx.save();
+    roundRect(padX + 28, segY, segW, segH, 10);
+    ctx.clip();
+    let sx = padX + 28;
+    camsDisplay.forEach((cm, idx) => {
+      const sw = idx === camsDisplay.length - 1 ? (padX + 28 + segW - sx) : Math.max(6, Math.round(cm.share / 100 * segW));
+      ctx.fillStyle = cm.color;
+      ctx.fillRect(sx, segY, sw, segH);
+      sx += sw;
+    });
+    ctx.restore();
+
+    let camRowY = curY + 118;
+    camsDisplay.slice(0, 3).forEach(cm => {
+      ctx.fillStyle = cm.color;
+      ctx.beginPath();
+      ctx.arc(padX + 36, camRowY - 6, 7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = th.textMain;
+      drawFittedText(ctx, cm.name, padX + 56, camRowY, 440, "700", 22, FONT_SANS);
+
+      const statStr = stats.keepers > 0
+        ? `${cm.share.toFixed(0)}% · ${cm.shots.toLocaleString()}${zh ? "张" : ""} · ${cm.rate.toFixed(1)}%${zh ? "出片" : " keep"}`
+        : `${cm.share.toFixed(0)}% · ${cm.shots.toLocaleString()} ${zh ? "张" : "shots"}`;
+      ctx.fillStyle = th.textMute;
+      drawFittedText(ctx, statStr, padX + CW - 28, camRowY, 360, "600", 19, FONT_MONO, "right");
+      camRowY += 48;
+    });
+    if (camsDisplay.length === 1) {
+      ctx.fillStyle = th.textMute;
+      ctx.font = `500 18px ${FONT_SANS}`;
+      ctx.fillText(zh ? "专一党认证：全部拍摄均由这台主力机身完成。" : "Single-body loyalist: 100% of frames captured on this camera.", padX + 56, camRowY + 6);
+    }
+    curY += camCardH + 26;
+
+    // Roast / Editorial Verdict Card
+    const footerH = 74, bottomPad = 56;
+    const verdictH = Math.max(120, H - bottomPad - footerH - 22 - curY);
+    roundRect(padX, curY, CW, verdictH, 20);
+    ctx.fillStyle = th.roastBg; ctx.fill();
+    ctx.strokeStyle = th.roastBorder; ctx.lineWidth = 1.5; ctx.stroke();
+
+    ctx.fillStyle = th.accent2;
+    ctx.font = `700 18px ${FONT_MONO}`;
+    ctx.fillText(zh ? "// 锐评时刻 · ANNUAL VERDICT" : "// ANNUAL VERDICT", padX + 28, curY + 42);
+    ctx.fillStyle = th.textMain;
+    drawWrappedText(ctx, meta.verdictP1, padX + 28, curY + 86, CW - 56, 36, 2, "700", 24, FONT_SANS);
+
+  } else {
+    // Card 2: Hall of Fame & Roast + Longest Serving + Focal DNA
+    // 1) Hero Best Lens Card
+    const best = meta.bestLens;
+    const heroH = 224;
+    roundRect(padX, curY, CW, heroH, 22);
+    ctx.fillStyle = th.cardBg; ctx.fill();
+    ctx.strokeStyle = th.accent; ctx.lineWidth = 2; ctx.stroke();
+
+    const bestTitle = stats.keepers > 0 ? (zh ? "年度最佳出片镜头 · MVP LENS" : "BEST MVP LENS") : (zh ? "年度头号劳模镜头 · WORKHORSE" : "MOST USED WORKHORSE");
+    ctx.fillStyle = th.accent2;
+    ctx.font = `700 20px ${FONT_SANS}`;
+    ctx.fillText(bestTitle, padX + 28, curY + 46);
+
+    const bestBadge = best
+      ? (stats.keepers > 0 ? `${best.rate.toFixed(1)}% ${zh ? "出片率" : "RATE"}` : `${best.shots.toLocaleString()} ${zh ? "张" : "SHOTS"}`)
+      : "-";
+    ctx.font = `800 22px ${FONT_MONO}`;
+    const bbw = ctx.measureText(bestBadge).width + 32;
+    roundRect(padX + CW - 28 - bbw, curY + 22, bbw, 38, 19);
+    ctx.fillStyle = th.pillBg; ctx.fill();
+    ctx.fillStyle = th.pillText;
+    ctx.textAlign = "center";
+    ctx.fillText(bestBadge, padX + CW - 28 - bbw / 2, curY + 48);
+    ctx.textAlign = "left";
+
+    ctx.fillStyle = th.textMain;
+    drawFittedText(ctx, best ? (best.name || tr("unknownLens")) : "-", padX + 28, curY + 118, CW - 56, "800", 38, FONT_SANS);
+
+    const bestSub = best
+      ? (zh
+          ? `打星出片 ${best.keepers.toLocaleString()} 张 / 共拍 ${best.shots.toLocaleString()} 张 · 服役出场率 ${Math.round(best.dayRate)}% · 常用焦段 ${best.topFocal}`
+          : `${best.keepers.toLocaleString()} keepers / ${best.shots.toLocaleString()} shots · ${Math.round(best.dayRate)}% active usage · Top ${best.topFocal}`)
+      : "-";
+    ctx.fillStyle = th.textMute;
+    drawFittedText(ctx, bestSub, padX + 28, curY + 178, CW - 56, "500", 19, FONT_SANS);
+    curY += heroH + 22;
+
+    // 2) 2-Column Contrast Cards: Worst/Dust Lens vs Longest Serving Lens
+    const midH = 224, colW = (CW - 20) / 2;
+    // Left: Worst / Dust Collector
+    roundRect(padX, curY, colW, midH, 20);
+    ctx.fillStyle = th.cardBg; ctx.fill();
+    ctx.strokeStyle = th.cardBorder; ctx.lineWidth = 1.5; ctx.stroke();
+
+    const wTitle = meta.worstKind === "low_yield"
+      ? (zh ? "年度最扎心 / 低效镜头" : "LOWEST KEEPER RATE")
+      : (meta.worstKind === "dust" ? (zh ? "年度最吃灰镜头" : "DUST COLLECTOR") : (zh ? "专一镜皇认证" : "ONE-LENS KIT"));
+    ctx.fillStyle = th.accent;
+    drawFittedText(ctx, wTitle, padX + 24, curY + 44, colW - 48, "700", 20, FONT_SANS);
+
+    if (meta.worstLens) {
+      const wl = meta.worstLens;
+      ctx.fillStyle = th.textMain;
+      drawFittedText(ctx, wl.name || tr("unknownLens"), padX + 24, curY + 104, colW - 48, "800", 28, FONT_SANS);
+      const wLine1 = meta.worstKind === "low_yield"
+        ? (zh ? `出片率仅 ${wl.rate.toFixed(1)}%（${wl.keepers}/${wl.shots} 张）` : `Only ${wl.rate.toFixed(1)}% keeper (${wl.keepers}/${wl.shots})`)
+        : (zh ? `距今已吃灰 ${wl.afterDays} 个拍摄日` : `Idle for ${wl.afterDays} shooting days`);
+      const wLine2 = zh ? `共拍 ${wl.shots.toLocaleString()} 张 · 常用 ${wl.topFocal}` : `${wl.shots.toLocaleString()} shots · ${wl.topFocal}`;
+      ctx.fillStyle = th.accent2;
+      drawFittedText(ctx, wLine1, padX + 24, curY + 150, colW - 48, "700", 18, FONT_MONO);
+      ctx.fillStyle = th.textMute;
+      drawFittedText(ctx, wLine2, padX + 24, curY + 186, colW - 48, "500", 17, FONT_SANS);
+    } else {
+      ctx.fillStyle = th.textMain;
+      drawFittedText(ctx, zh ? "仅使用单一镜头" : "Single Lens Setup", padX + 24, curY + 106, colW - 48, "800", 26, FONT_SANS);
+      ctx.fillStyle = th.textMute;
+      drawFittedText(ctx, zh ? "一镜走天下，防潮箱零吃灰" : "Zero dust collectors in kit", padX + 24, curY + 156, colW - 48, "500", 18, FONT_SANS);
+    }
+
+    // Right: Longest Serving Lens
+    const rx = padX + colW + 20;
+    roundRect(rx, curY, colW, midH, 20);
+    ctx.fillStyle = th.cardBg; ctx.fill();
+    ctx.strokeStyle = th.cardBorder; ctx.lineWidth = 1.5; ctx.stroke();
+
+    ctx.fillStyle = th.accent2;
+    drawFittedText(ctx, zh ? "服役最长老伙计" : "LONGEST SERVING LENS", rx + 24, curY + 44, colW - 48, "700", 20, FONT_SANS);
+    if (meta.longestLens) {
+      const ll = meta.longestLens;
+      ctx.fillStyle = th.textMain;
+      drawFittedText(ctx, ll.name || tr("unknownLens"), rx + 24, curY + 104, colW - 48, "800", 28, FONT_SANS);
+      const lLine1 = zh ? `跨度 ${meta.longestCalDays} 天 · 出勤 ${ll.usedDays} 次` : `${meta.longestCalDays}d span · ${ll.usedDays} active days`;
+      const lLine2 = `${ll.firstDate} → ${ll.lastDate}`;
+      ctx.fillStyle = th.accent2;
+      drawFittedText(ctx, lLine1, rx + 24, curY + 150, colW - 48, "700", 18, FONT_MONO);
+      ctx.fillStyle = th.textMute;
+      drawFittedText(ctx, lLine2, rx + 24, curY + 186, colW - 48, "500", 17, FONT_MONO);
+    }
+    curY += midH + 22;
+
+    // 3) 7-tier Focal Signature Bar Chart
+    const focalH = 266;
+    roundRect(padX, curY, CW, focalH, 20);
+    ctx.fillStyle = th.cardBg; ctx.fill();
+    ctx.strokeStyle = th.cardBorder; ctx.lineWidth = 1.5; ctx.stroke();
+
+    ctx.fillStyle = th.textMute;
+    ctx.font = `600 20px ${FONT_SANS}`;
+    ctx.fillText(tr("expFocalTitle"), padX + 26, curY + 40);
+    if (meta.focalTotal > 0) {
+      ctx.fillStyle = th.accent2;
+      drawFittedText(
+        ctx,
+        `${tr("expPeakPrefix")}: ${meta.peakBin.lbl}mm (${meta.peakBin.pct.toFixed(0)}%)`,
+        padX + CW - 26, curY + 40, 360, "700", 19, FONT_MONO, "right"
+      );
+    }
+
+    const maxPct = Math.max(1, ...meta.focalBins.map(b => b.pct));
+    const barAreaX = padX + 24, barAreaW = CW - 48, slotW = barAreaW / meta.focalBins.length;
+    const barW = Math.min(68, slotW - 24);
+    const trackTop = curY + 64, barBottom = curY + focalH - 42;
+    const trackH = barBottom - trackTop, maxFillH = Math.max(16, trackH - 36);
+    meta.focalBins.forEach((b, idx) => {
+      const bx = barAreaX + idx * slotW + (slotW - barW) / 2;
+      const isPeak = meta.focalTotal > 0 && b.id === meta.peakBin.id;
+      roundRect(bx, trackTop, barW, trackH, 9);
+      ctx.fillStyle = th.barBg; ctx.fill();
+      if (b.count > 0) {
+        const h = Math.max(8, Math.round((b.pct / maxPct) * maxFillH));
+        roundRect(bx, barBottom - h, barW, h, 9);
+        ctx.fillStyle = isPeak ? th.barPeak : th.barFill; ctx.fill();
+        ctx.fillStyle = th.textMain;
+        ctx.font = `700 16px ${FONT_MONO}`;
+        ctx.textAlign = "center";
+        ctx.fillText(b.pct >= 1 ? `${Math.round(b.pct)}%` : "<1%", bx + barW / 2, barBottom - h - 7);
+      }
+      ctx.fillStyle = isPeak ? th.textMain : th.textMute;
+      ctx.font = `600 15px ${FONT_MONO}`;
+      ctx.textAlign = "center";
+      ctx.fillText(b.lbl, bx + barW / 2, barBottom + 24);
+      ctx.textAlign = "left";
+    });
+    curY += focalH + 22;
+
+    // 4) Highlights Row (Peak Outing + Golden Hour)
+    const specH = 118;
+    [
+      [stats.keepers > 0 ? tr("wPeakDay") : tr("kpiTopOuting"), p.peakOuting],
+      [stats.keepers > 0 ? tr("wShutterWindow") : tr("expPeakHour"), p.goldenWindow]
+    ].forEach(([k, v], idx) => {
+      const bx = padX + idx * (colW + 20);
+      roundRect(bx, curY, colW, specH, 18);
+      ctx.fillStyle = th.cardBg; ctx.fill();
+      ctx.strokeStyle = th.cardBorder; ctx.lineWidth = 1.5; ctx.stroke();
+      ctx.fillStyle = th.textMute;
+      drawFittedText(ctx, k, bx + 24, curY + 42, colW - 48, "600", 19, FONT_SANS);
+      ctx.fillStyle = th.textMain;
+      drawFittedText(ctx, v, bx + 24, curY + 86, colW - 48, "700", 26, FONT_SANS);
+    });
+    curY += specH + 22;
+
+    // 5) Roast / Verdict Card
+    const footerH = 74, bottomPad = 56;
+    const verdictH = Math.max(104, H - bottomPad - footerH - 22 - curY);
+    roundRect(padX, curY, CW, verdictH, 20);
+    ctx.fillStyle = th.roastBg; ctx.fill();
+    ctx.strokeStyle = th.roastBorder; ctx.lineWidth = 1.5; ctx.stroke();
+    ctx.fillStyle = th.accent2;
+    ctx.font = `700 18px ${FONT_MONO}`;
+    ctx.fillText(zh ? "// 器材锐评 · GEAR ROAST" : "// GEAR ROAST", padX + 28, curY + 38);
+    ctx.fillStyle = th.textMain;
+    drawWrappedText(ctx, meta.verdictP2, padX + 28, curY + 76, CW - 56, 30, 2, "700", 20, FONT_SANS);
+  }
+
+  // Shared Editorial Footer
+  const footerH = 74, bottomPad = 56;
+  const fy = H - bottomPad - footerH;
+  ctx.strokeStyle = th.cardBorder;
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(padX, fy);
+  ctx.lineTo(padX + CW, fy);
+  ctx.stroke();
+
+  const footLabel = page === "p1"
+    ? (zh ? `01 · 战绩与热力脉搏（${yearSpan}）` : `01 · PULSE & CAMERAS (${yearSpan})`)
+    : (zh ? `02 · 器材红黑榜与焦段（${yearSpan}）` : `02 · GEAR ROAST & FOCAL (${yearSpan})`);
+  ctx.fillStyle = th.textMain;
+  drawFittedText(ctx, footLabel, padX, fy + 46, 560, "600", 21, FONT_SANS);
+  ctx.fillStyle = th.textMute;
+  ctx.font = `600 18px ${FONT_MONO}`;
+  ctx.textAlign = "right";
+  ctx.fillText("100% OFFLINE · LENS-NOTE", padX + CW, fy + 45);
+  ctx.textAlign = "left";
+
+  return { canvas: c, scopeLabel: p.scopeLabel, themeKey, page };
+}
+
+let lastPosterRender = null;
+
+function renderExportModal() {
+  const modal = document.getElementById("exportModal");
+  if (!modal) return;
+  document.getElementById("expModalTitle").textContent = tr("expTitle");
+  document.getElementById("expModalDesc").textContent = tr("expDesc");
+  document.getElementById("btnCopyPng").textContent = tr("expCopy");
+  document.getElementById("btnDownloadPng").textContent = tr("expDownload");
+  document.getElementById("btnDownloadAllPng").textContent = tr("expDownloadAll");
+
+  if (!exportState.theme || !POSTER_THEMES[exportState.theme]) {
+    exportState.theme = state.theme === "dark" ? "darkroom" : "paper";
+  }
+
+  const pageSeg = document.getElementById("expPageSeg");
+  const pOpts = [["p1", tr("expPageP1")], ["p2", tr("expPageP2")]];
+  pageSeg.innerHTML = pOpts.map(([k, lbl]) =>
+    `<button type="button" data-exp-page="${k}" class="${exportState.page === k ? "active" : ""}">${escHtml(lbl)}</button>`
+  ).join("");
+  pageSeg.querySelectorAll("[data-exp-page]").forEach(btn => {
+    btn.onclick = () => {
+      exportState.page = btn.getAttribute("data-exp-page");
+      document.getElementById("expCopyStatus").textContent = "";
+      renderExportModal();
+    };
   });
 
-  const details = [
-    [tr("wFavoriteFocal"), p.topFocal],
-    [tr("wMvpGear"), p.mvpGear],
-    [tr("wPeakDay"), p.peakOuting],
-    [tr("wShutterWindow"), p.goldenWindow]
+  const themeSeg = document.getElementById("expThemeSeg");
+  const tOpts = [
+    ["darkroom", tr("expThemeDarkroom")],
+    ["paper", tr("expThemePaper")],
+    ["bw_dark", tr("expThemeBwDark")],
+    ["bw_light", tr("expThemeBwLight")]
   ];
-  details.forEach(([k, v], idx) => {
-    const col = idx % 2, row = Math.floor(idx / 2);
-    const bx = 80 + col * 470, by = 710 + row * 195, bw = 450, bh = 170;
-    roundRect(bx, by, bw, bh, 22);
-    ctx.fillStyle = cardBg; ctx.fill();
-    ctx.strokeStyle = border; ctx.lineWidth = 2; ctx.stroke();
-    ctx.fillStyle = textMute; ctx.font = "600 24px sans-serif";
-    ctx.fillText(k, bx + 28, by + 54);
-    ctx.fillStyle = textMain; ctx.font = "700 32px sans-serif";
-    let disp = String(v);
-    while (ctx.measureText(disp).width > bw - 56 && disp.length > 4) disp = disp.slice(0, -2) + "…";
-    ctx.fillText(disp, bx + 28, by + 118);
+  themeSeg.innerHTML = tOpts.map(([k, lbl]) =>
+    `<button type="button" data-exp-theme="${k}" class="${exportState.theme === k ? "active" : ""}">${escHtml(lbl)}</button>`
+  ).join("");
+  themeSeg.querySelectorAll("[data-exp-theme]").forEach(btn => {
+    btn.onclick = () => {
+      exportState.theme = btn.getAttribute("data-exp-theme");
+      document.getElementById("expCopyStatus").textContent = "";
+      renderExportModal();
+    };
   });
 
-  roundRect(80, 1125, 920, 175, 22);
-  ctx.fillStyle = cardBg; ctx.fill();
-  ctx.strokeStyle = border; ctx.stroke();
-  ctx.fillStyle = textMain; ctx.font = "600 28px sans-serif";
-  const line1 = state.lang === "zh"
-    ? `活跃拍摄 ${stats.activeDays} 天 · 跨度 ${DATA.years.join(" / ") || "-"}`
-    : `${stats.activeDays} Active Days · Years: ${DATA.years.join(" / ") || "-"}`;
-  ctx.fillText(line1, 114, 1196);
-  ctx.fillStyle = textMute; ctx.font = "500 24px sans-serif";
-  ctx.fillText("lens-note · 100% Offline Photography Analytics", 114, 1252);
+  lastPosterRender = renderPosterToCanvas({ theme: exportState.theme, page: exportState.page });
+  document.getElementById("expPreviewImg").src = lastPosterRender.canvas.toDataURL("image/png");
+}
 
-  const a = document.createElement("a");
-  a.download = `lens-note_${p.scopeLabel.replace(/[^\w\u4e00-\u9fa5-]+/g, "_")}.png`;
-  a.href = c.toDataURL("image/png");
-  a.click();
+function openExportModal() {
+  const rows = getFilteredRows();
+  if (!rows.length) return;
+  exportState.theme = state.theme === "dark" ? "darkroom" : "paper";
+  document.getElementById("expCopyStatus").textContent = "";
+  renderExportModal();
+  document.getElementById("exportModal").classList.add("open");
+}
+
+function closeExportModal() {
+  const modal = document.getElementById("exportModal");
+  if (modal) modal.classList.remove("open");
+}
+
+function exportWrappedPng() {
+  openExportModal();
+}
+
+let unratedDismissed = false;
+
+function renderUnratedBanner() {
+  const el = document.getElementById("unratedBanner");
+  if (!el) return;
+  const rated = DATA.health && Number(DATA.health.rated_photos || 0);
+  const hasRows = Array.isArray(DATA.rows) && DATA.rows.length > 0;
+  if (!unratedDismissed && hasRows && rated === 0) {
+    el.innerHTML = `<span>${escHtml(tr("unratedNotice"))}</span><button class="notice-close" id="btnCloseUnrated" type="button" aria-label="Close">×</button>`;
+    el.style.display = "flex";
+    const btn = document.getElementById("btnCloseUnrated");
+    if (btn) btn.onclick = () => { unratedDismissed = true; el.style.display = "none"; };
+  } else {
+    el.style.display = "none";
+  }
 }
 
 function renderAll() {
   renderControls();
   renderSectionHeaders();
+  renderUnratedBanner();
   const rowsBase = getFilteredRows(true);
   const rows = getFilteredRows(false);
   const stats = computeStats(rows);
@@ -2456,7 +3448,51 @@ document.getElementById("btnReset").addEventListener("click", () => {
   state.dateStr = null;
   renderAll();
 });
-document.getElementById("btnExportPng").addEventListener("click", exportWrappedPng);
+document.getElementById("btnExportPng").addEventListener("click", openExportModal);
+document.getElementById("btnCloseExportModal").addEventListener("click", closeExportModal);
+document.getElementById("exportModal").addEventListener("click", e => {
+  if (e.target && e.target.id === "exportModal") closeExportModal();
+});
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape") closeExportModal();
+});
+document.getElementById("btnDownloadPng").addEventListener("click", () => {
+  if (!lastPosterRender) return;
+  const slug = lastPosterRender.scopeLabel.replace(/[^\w\u4e00-\u9fa5-]+/g, "_");
+  const a = document.createElement("a");
+  a.download = `lens-note_${slug}_${lastPosterRender.themeKey}_${lastPosterRender.page}.png`;
+  a.href = lastPosterRender.canvas.toDataURL("image/png");
+  a.click();
+});
+document.getElementById("btnDownloadAllPng").addEventListener("click", () => {
+  const theme = exportState.theme || (state.theme === "dark" ? "darkroom" : "paper");
+  ["p1", "p2"].forEach((pg, idx) => {
+    const rendered = renderPosterToCanvas({ theme, page: pg });
+    const slug = rendered.scopeLabel.replace(/[^\w\u4e00-\u9fa5-]+/g, "_");
+    setTimeout(() => {
+      const a = document.createElement("a");
+      a.download = `lens-note_${slug}_${rendered.themeKey}_${pg}.png`;
+      a.href = rendered.canvas.toDataURL("image/png");
+      a.click();
+    }, idx * 180);
+  });
+  document.getElementById("expCopyStatus").textContent = tr("expSavedAll");
+});
+document.getElementById("btnCopyPng").addEventListener("click", async () => {
+  if (!lastPosterRender) return;
+  const statusEl = document.getElementById("expCopyStatus");
+  try {
+    if (!navigator.clipboard || typeof ClipboardItem === "undefined") {
+      throw new Error("clipboard_unavailable");
+    }
+    const blob = await new Promise(resolve => lastPosterRender.canvas.toBlob(resolve, "image/png"));
+    if (!blob) throw new Error("blob_failed");
+    await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+    statusEl.textContent = tr("expCopied");
+  } catch (_err) {
+    statusEl.textContent = tr("expCopyFallback");
+  }
+});
 
 renderAll();
 </script>

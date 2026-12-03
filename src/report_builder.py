@@ -59,9 +59,9 @@ def build_report_payload(dataset: dict[str, Any]) -> dict[str, Any]:
         for ln in lens_names
     ]
 
-    # Encode rows (14 elements):
+    # Encode rows (16 elements):
     # [dateIdx, hour, outingIdx, camIdx, lensIdx, gearTypeCode, fl35, flPhys,
-    #  rating, pick, orientCode, burstRep, burstRating, burstPick]
+    #  rating, pick, orientCode, burstRep, burstRating, burstPick, fnum, iso]
     rows: list[list[Any]] = []
     for p in photos:
         rows.append(
@@ -80,6 +80,8 @@ def build_report_payload(dataset: dict[str, Any]) -> dict[str, Any]:
                 int(p.get("burst_rep", 1)),
                 int(p.get("burst_rating", p.get("rating", 0))),
                 int(p.get("burst_pick", p.get("pick", 0))),
+                p.get("fnum"),
+                p.get("iso"),
             ]
         )
 

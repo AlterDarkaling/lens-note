@@ -56,7 +56,22 @@ DEFAULT_EXCLUDE_DIRS = {
     "清理无星标raw",
 }
 
-CACHE_VERSION = 3
+_PICK_DIR_RE = re.compile(
+    r"^(?:\d{1,3}[-_.\s]*)?(精选|出片|成片|精修|修图|选片|picks?|selects?|selected|favorites?|fav|keepers?)(?:[-_.\s]*(?:jpg|jpeg|raw|heif|导出|photos?))?$",
+    re.I,
+)
+_EDIT_STEM_SUFFIX_RE = re.compile(r"(?:[-_](?:edit|edited|retouch|hdr|pano|已编辑|精修))+$", re.I)
+
+
+def _detect_pick_scope(root: Path, rel_parts: tuple[str, ...]) -> tuple[bool, str]:
+    """Return (is_inside_pick_folder, owning_parent_dir_norm) for subfolders matching pick-folder keywords."""
+    for idx, part in enumerate(rel_parts):
+        if _PICK_DIR_RE.match(part.strip()):
+            parent_dir = root.joinpath(*rel_parts[:idx]) if idx > 0 else root
+            return True, os.path.normpath(str(parent_dir)).rstrip("\\/").lower()
+    return False, ""
+
+CACHE_VERSION = 4
 EXIFTOOL_BATCH_SIZE = 1000
 EXIFTOOL_TAGS = [
     "-FileType",
@@ -68,6 +83,8 @@ EXIFTOOL_TAGS = [
     "-LensSpec",
     "-FocalLength#",
     "-FocalLengthIn35mmFormat#",
+    "-FNumber#",
+    "-ISO#",
     "-DateTimeOriginal",
     "-SubSecTimeOriginal",
     "-CreateDate",
@@ -276,6 +293,9 @@ def _compact_exif_record(obj: dict[str, Any]) -> dict[str, Any]:
     else:
         drive_mode = ""
 
+    fn_raw = _to_float(_pick_tag(obj, "FNumber"))
+    iso_raw = _to_int(_pick_tag(obj, "ISO"))
+
     return {
         "ft": str(_pick_tag(obj, "FileType") or "").strip(),
         "mk": str(_pick_tag(obj, "Make") or "").strip(),
@@ -286,6 +306,8 @@ def _compact_exif_record(obj: dict[str, Any]) -> dict[str, Any]:
         "ls": str(_pick_tag(obj, "LensSpec") or "").strip(),
         "fl": _to_float(_pick_tag(obj, "FocalLength")),
         "fl35": _to_float(_pick_tag(obj, "FocalLengthIn35mmFormat")),
+        "fn": round(fn_raw, 1) if (fn_raw is not None and fn_raw > 0) else None,
+        "iso": int(iso_raw) if (iso_raw is not None and iso_raw >= 1) else None,
         "w": _to_int(_pick_tag(obj, "ImageWidth")),
         "h": _to_int(_pick_tag(obj, "ImageHeight")),
         "or": _to_int(_pick_tag(obj, "Orientation")),
@@ -374,6 +396,20 @@ def _should_exclude_dir(dirname: str, exclude_set: set[str]) -> bool:
     if low in exclude_set:
         return True
     return False
+
+
+_YEAR_DIR_RE = re.compile(r"^(?:19|20)\d{2}(?:年)?$")
+
+
+def _resolve_outing_parts(rel_parts: tuple[str, ...]) -> tuple[Optional[str], str]:
+    """Extract logical outing name, unwrapping leading pure-year archive folders when deeper subfolders exist."""
+    if not rel_parts:
+        return None, ""
+    parts = list(rel_parts)
+    skipped_years: list[str] = []
+    while len(parts) >= 2 and _YEAR_DIR_RE.match(parts[0].strip()):
+        skipped_years.append(parts.pop(0))
+    return parts[0], "/".join(skipped_years)
 
 
 def _focal_close(p1: dict[str, Any], p2: dict[str, Any]) -> bool:
@@ -517,6 +553,7 @@ def scan_libraries(
     pixcake_db_root: Optional[str] = None,
     pixpretty_db_root: Optional[str] = None,
     progress_callback: Optional[Callable[[dict[str, Any]], None]] = None,
+    extra_catalogs: Optional[list[str]] = None,
 ) -> dict[str, Any]:
     """Scan all photo_roots read-only, deduplicate RAW+JPG+XMP, merge ratings, and fold bursts."""
 
@@ -578,6 +615,8 @@ def scan_libraries(
                     raw_count += 1
                 else:
                     xmp_count += 1
+                top_sub, year_prefix = _resolve_outing_parts(rel_parts)
+                in_pick_dir, pick_scope_dir = _detect_pick_scope(root, rel_parts)
                 scanned_files.append(
                     {
                         "path": str(fp),
@@ -588,7 +627,10 @@ def scan_libraries(
                         "mtime_ns": st.st_mtime_ns,
                         "size": st.st_size,
                         "root_name": root.name,
-                        "top_sub": rel_parts[0] if rel_parts else None,
+                        "top_sub": top_sub,
+                        "year_prefix": year_prefix,
+                        "in_pick_dir": in_pick_dir,
+                        "pick_scope_dir": pick_scope_dir,
                     }
                 )
 
@@ -715,6 +757,7 @@ def scan_libraries(
             lang=lang,
             pixcake_db_root=pixcake_db_root,
             pixpretty_db_root=pixpretty_db_root,
+            extra_catalogs=extra_catalogs,
         )
 
     # 5. Group by (dir_norm, stem) to deduplicate RAW + JPG + XMP
@@ -723,14 +766,69 @@ def scan_libraries(
         key = (f["dir_norm"], f["stem"])
         groups.setdefault(key, []).append((f, m))
 
-    outing_origins: dict[str, set[str]] = {}
+    # 5b. Recognize folder-based picks ("精选 / 出片 / picks / selects"): deduplicate copies & apply pick=1
+    stem_to_nonpick: dict[str, list[tuple[str, str]]] = {}
+    for gkey, gitems in groups.items():
+        if any(not f.get("in_pick_dir") and f["ext"] in IMAGE_EXTS for f, _ in gitems):
+            stem_to_nonpick.setdefault(gkey[1], []).append(gkey)
+
+    pick_folder_keys: set[tuple[str, str]] = set()
+    pick_keys_to_remove: list[tuple[str, str]] = []
+    pick_folder_matched = 0
+    for gkey, gitems in groups.items():
+        pick_rep = next((f for f, _ in gitems if f.get("in_pick_dir") and f["ext"] in IMAGE_EXTS), None)
+        if not pick_rep:
+            continue
+        scope_dir = pick_rep.get("pick_scope_dir", "")
+        stem_raw = gkey[1]
+        base_stem = _EDIT_STEM_SUFFIX_RE.sub("", stem_raw)
+        cand_stems = [stem_raw] if base_stem == stem_raw else [stem_raw, base_stem]
+
+        matched_target: Optional[tuple[str, str]] = None
+        for cs in cand_stems:
+            for tk in stem_to_nonpick.get(cs, []):
+                tdnorm = tk[0]
+                if tdnorm == scope_dir or (scope_dir and tdnorm.startswith(scope_dir + os.sep)):
+                    matched_target = tk
+                    if tdnorm == scope_dir:
+                        break
+            if matched_target is not None:
+                break
+
+        if matched_target is not None:
+            pick_folder_keys.add(matched_target)
+            pick_keys_to_remove.append(gkey)
+            for _, m in gitems:
+                if m:
+                    db_ratings[matched_target] = merge_rating_pair(
+                        db_ratings.get(matched_target),
+                        int(m.get("rt") or 0),
+                        max(1, int(m.get("pk") or 0)),
+                    )
+            pick_folder_matched += 1
+        else:
+            pick_folder_keys.add(gkey)
+            pick_folder_matched += 1
+
+    for rk in pick_keys_to_remove:
+        groups.pop(rk, None)
+
+    if pick_folder_matched > 0:
+        lbl = (
+            f"精选目录 ({pick_folder_matched})"
+            if lang != "en"
+            else f"Pick Folders ({pick_folder_matched})"
+        )
+        db_labels.append(lbl)
+
+    outing_origins: dict[str, set[tuple[str, str]]] = {}
     for (_, _), items in groups.items():
         has_img = any(f["ext"] in IMAGE_EXTS for f, _ in items)
         if not has_img:
             continue
         f0 = items[0][0]
         if f0["top_sub"]:
-            outing_origins.setdefault(f0["top_sub"], set()).add(f0["root_name"])
+            outing_origins.setdefault(f0["top_sub"], set()).add((f0["root_name"], f0.get("year_prefix", "")))
 
     photos: list[dict[str, Any]] = []
     deduped_pairs = 0
@@ -771,6 +869,8 @@ def scan_libraries(
 
         fl_phys_raw = _first_num("fl")
         fl_35_raw = _first_num("fl35")
+        fnum_raw = _first_num("fn")
+        iso_raw = _first_num("iso")
         width = _first_num("w")
         height = _first_num("h")
         orient_num = _first_num("or")
@@ -817,6 +917,8 @@ def scan_libraries(
         if (dnorm, stem) in db_ratings:
             dr, dp = db_ratings[(dnorm, stem)]
             best_rating, best_pick = merge_rating_pair((best_rating, best_pick), dr, dp)
+        if (dnorm, stem) in pick_folder_keys:
+            best_rating, best_pick = merge_rating_pair((best_rating, best_pick), 0, 1)
 
         if best_rating >= 1 or best_pick == 1:
             rated_count += 1
@@ -836,8 +938,16 @@ def scan_libraries(
 
         if f_rep["top_sub"]:
             top_sub = f_rep["top_sub"]
-            if len(outing_origins.get(top_sub, set())) > 1:
-                outing_name = f"{f_rep['root_name']}/{top_sub}"
+            origins = outing_origins.get(top_sub, set())
+            if len(origins) > 1:
+                distinct_roots = {r for r, _ in origins}
+                parts = []
+                if len(distinct_roots) > 1:
+                    parts.append(f_rep["root_name"])
+                if f_rep.get("year_prefix"):
+                    parts.append(f_rep["year_prefix"])
+                parts.append(top_sub)
+                outing_name = "/".join(parts)
             else:
                 outing_name = top_sub
         else:
@@ -860,6 +970,8 @@ def scan_libraries(
                 "gear_type": gear_type,
                 "fl35": fl_35,
                 "fl_phys": fl_phys,
+                "fnum": round(float(fnum_raw), 1) if (fnum_raw is not None and float(fnum_raw) > 0) else None,
+                "iso": int(iso_raw) if (iso_raw is not None and int(iso_raw) >= 1) else None,
                 "rating": best_rating,
                 "pick": best_pick,
                 "orient": orient,

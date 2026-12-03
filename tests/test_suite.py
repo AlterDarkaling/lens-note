@@ -29,10 +29,11 @@ from src.app_paths import (
     get_resource_dir,
     get_template_path,
     get_tools_search_dirs,
+    get_user_aliases_path,
     get_user_tools_dir,
     is_frozen,
 )
-from src.exif_scanner import _apply_burst_folding, _run_exiftool_batch, scan_libraries
+from src.exif_scanner import _apply_burst_folding, _compact_exif_record, _resolve_outing_parts, _run_exiftool_batch, scan_libraries
 from src.exiftool_setup import install_exiftool, resolve_exiftool
 from src.gear_normalizer import GearNormalizer
 from src.gui_qt import (
@@ -40,13 +41,19 @@ from src.gui_qt import (
     build_theme_qss,
     find_latest_report,
     format_gui_summary,
+    format_scan_diagnostics,
+    collect_observed_lenses_from_cache,
     launch_qt_gui,
+    list_saved_reports,
+    load_user_aliases,
     merge_dropped_folders,
     parse_exclude_text,
     resolve_theme_palette,
+    save_user_aliases,
 )
 from src.rating_sources import (
     _norm_dir_key,
+    collect_all_software_ratings,
     discover_pixcake_dbs,
     read_capture_one_ratings,
     read_lightroom_ratings,
@@ -103,6 +110,53 @@ class TestGearNormalizer(unittest.TestCase):
         self.assertEqual(self.norm.compute_orientation(6000, 4000, 6), "P")
         self.assertEqual(self.norm.compute_orientation(4000, 4000, 1), "S")
         self.assertEqual(self.norm.compute_orientation(None, 4000, 1), "U")
+
+    def test_user_aliases_override_bundled_and_cache_discovery(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            user_alias = td / "user_aliases.json"
+            save_user_aliases(
+                user_alias,
+                {
+                    "lenses": {
+                        "24.0 mm f/1.7": "My Custom 24mm Prime",
+                        "TAMRON E 28-75mm F2.8 A063": "Tamron 28-75mm G2",
+                    },
+                    "cameras": {"ILCE-7M4": "Sony A7M4 Personal"},
+                },
+            )
+            loaded = load_user_aliases(user_alias)
+            self.assertEqual(loaded["lenses"]["24.0 mm f/1.7"], "My Custom 24mm Prime")
+
+            norm = GearNormalizer(PROJECT_ROOT / "gear_aliases.json", user_alias)
+            self.assertEqual(norm.normalize_lens("24.0 mm f/1.7", "", "", ""), "My Custom 24mm Prime")
+            self.assertEqual(norm.normalize_lens("TAMRON E 28-75mm F2.8 A063", "", "", ""), "Tamron 28-75mm G2")
+            self.assertEqual(norm.normalize_camera("SONY", "ILCE-7M4")[0], "Sony A7M4 Personal")
+
+            cache_p = td / "exif_cache.json"
+            cache_p.write_text(
+                json.dumps(
+                    {
+                        "version": 3,
+                        "entries": {
+                            "a": {"meta": {"ft": "ARW", "lm": "TAMRON E 28-75mm F2.8 A063"}},
+                            "b": {"meta": {"ft": "ARW", "lm": "TAMRON E 28-75mm F2.8 A063"}},
+                            "c": {"meta": {"ft": "JPEG", "lm": "FE 35mm F1.4 GM"}},
+                            "x": {"meta": {"ft": "XMP", "lm": "ignored"}},
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            obs = collect_observed_lenses_from_cache(cache_p, GearNormalizer(PROJECT_ROOT / "gear_aliases.json"), loaded["lenses"])
+            raws = [r["raw"] for r in obs]
+            self.assertIn("TAMRON E 28-75mm F2.8 A063", raws)
+            self.assertIn("24.0 mm f/1.7", raws)
+            self.assertNotIn("ignored", raws)
+            top = obs[0]
+            self.assertEqual(top["raw"], "TAMRON E 28-75mm F2.8 A063")
+            self.assertEqual(top["count"], 2)
+            self.assertEqual(top["user_target"], "Tamron 28-75mm G2")
 
 
 class TestBurstFolding(unittest.TestCase):
@@ -398,6 +452,56 @@ class TestRatingSources(unittest.TestCase):
                 mac_map = read_capture_one_ratings(c1_dual, allowed_exts={".arw"})
                 self.assertIn((_norm_dir_key("/Users/alice/MacPhotos/2026-05-01"), "dsc00003"), mac_map)
 
+    def test_extra_catalogs_supplement_auto_discovery_including_pixcake(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            photo_dir = td / "Photos" / "2026"
+            photo_dir.mkdir(parents=True)
+            img_lr = photo_dir / "LR_01.JPG"
+            img_px = photo_dir / "PX_02.JPG"
+            img_lr.write_bytes(b"1")
+            img_px.write_bytes(b"2")
+
+            custom_lr = td / "ExternalDrive" / "MovedCatalog.lrcat"
+            custom_lr.parent.mkdir(parents=True)
+            conn = sqlite3.connect(custom_lr)
+            conn.executescript("""
+                CREATE TABLE AgLibraryRootFolder (id_local INTEGER PRIMARY KEY, absolutePath TEXT);
+                CREATE TABLE AgLibraryFolder (id_local INTEGER PRIMARY KEY, rootFolder INTEGER, pathFromRoot TEXT);
+                CREATE TABLE AgLibraryFile (id_local INTEGER PRIMARY KEY, folder INTEGER, baseName TEXT, extension TEXT);
+                CREATE TABLE Adobe_images (id_local INTEGER PRIMARY KEY, rootFile INTEGER, rating REAL, pick REAL);
+            """)
+            conn.execute("INSERT INTO AgLibraryRootFolder VALUES (1, ?)", (str(td / "Photos") + os.sep,))
+            conn.execute("INSERT INTO AgLibraryFolder VALUES (1, 1, '2026/')")
+            conn.execute("INSERT INTO AgLibraryFile VALUES (1, 1, 'LR_01', 'JPG')")
+            conn.execute("INSERT INTO Adobe_images VALUES (1, 1, 5.0, 1.0)")
+            conn.commit()
+            conn.close()
+
+            custom_px = td / "CustomCake" / "project.db"
+            custom_px.parent.mkdir(parents=True)
+            conn = sqlite3.connect(custom_px)
+            conn.execute("CREATE TABLE image (src_path TEXT, star INTEGER)")
+            conn.execute("INSERT INTO image VALUES (?, 4)", (str(img_px),))
+            conn.commit()
+            conn.close()
+
+            merged, labels, _locks, warns = collect_all_software_ratings(
+                [photo_dir],
+                allowed_exts={".jpg"},
+                lang="en",
+                pixcake_db_root="NONE",
+                pixpretty_db_root="NONE",
+                extra_catalogs=[str(custom_lr)],
+            )
+            self.assertEqual(warns, [])
+            self.assertIn((_norm_dir_key(str(photo_dir)), "lr_01"), merged)
+            self.assertEqual(merged[(_norm_dir_key(str(photo_dir)), "lr_01")], (5, 1))
+            self.assertTrue(any("MovedCatalog.lrcat" in lbl for lbl in labels))
+
+            px_found = discover_pixcake_dbs(str(td / "EmptyRoot"), extra_catalogs=[str(custom_px)])
+            self.assertEqual(px_found, [custom_px.resolve()])
+
 
 class TestScannerAndReport(unittest.TestCase):
     def test_multi_root_dedup_cache_and_html_build(self):
@@ -537,6 +641,251 @@ class TestScannerAndReport(unittest.TestCase):
                     proc = subprocess.run([node, "--check", str(js_file)], capture_output=True, text=True)
                     self.assertEqual(proc.returncode, 0, msg=proc.stderr)
 
+    def test_pick_folder_recognition_dedups_copies_and_marks_picks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            outing = td / "2026" / "05-Kyoto"
+            pick_dir = outing / "精选"
+            pick_dir.mkdir(parents=True)
+
+            # A001: RAW in outing + edited JPG copied into 精选 -> counts once and marked pick=1
+            (outing / "A001.ARW").write_bytes(b"arw1")
+            (pick_dir / "A001-Edit.JPG").write_bytes(b"jpg1")
+            # A002: moved exclusively into 精选 -> kept as 1 logical photo and marked pick=1
+            (pick_dir / "A002.JPG").write_bytes(b"jpg2")
+            # A003: ordinary non-picked shot
+            (outing / "A003.JPG").write_bytes(b"jpg3")
+
+            norm = GearNormalizer(PROJECT_ROOT / "gear_aliases.json")
+
+            def fake_batch(_et, paths):
+                return [
+                    {
+                        "ft": "ARW" if str(p).upper().endswith(".ARW") else "JPEG",
+                        "mk": "SONY", "md": "ILCE-7M4",
+                        "lm": "FE 35mm F1.4 GM", "li": "", "ln": "", "ls": "",
+                        "fl": 35.0, "fl35": 35.0, "w": 6000, "h": 4000, "or": 1,
+                        "dt": "2026-05-03", "hr": 17, "ts": 1777800000.0, "sub": 0,
+                        "dm": "single", "sq": 0, "bu": "", "rt": 0, "pk": 0,
+                    }
+                    for p in paths
+                ]
+
+            with mock.patch("src.exif_scanner._run_exiftool_batch", side_effect=fake_batch):
+                ds = scan_libraries(
+                    photo_roots=[td / "2026"],
+                    exiftool_path="exiftool",
+                    normalizer=norm,
+                    use_cache=False,
+                    use_db=False,
+                    lang="en",
+                )
+
+            self.assertEqual(ds["health"]["logical_photos"], 3)
+            self.assertEqual(ds["health"]["rated_photos"], 2)
+            self.assertIn("Pick Folders (2)", ds["health"]["db_sources"])
+            by_stem = {p["stem"]: p for p in ds["photos"]}
+            self.assertEqual(by_stem["a001"]["pick"], 1)
+            self.assertEqual(by_stem["a002"]["pick"], 1)
+            self.assertEqual(by_stem["a002"]["outing"], "05-Kyoto")
+            self.assertEqual(by_stem["a003"]["pick"], 0)
+
+    def test_fnumber_and_iso_extraction_payload_and_template(self):
+        rec = _compact_exif_record({
+            "FileType": "ARW",
+            "Make": "SONY",
+            "Model": "ILCE-7M4",
+            "LensModel": "FE 35mm F1.4 GM",
+            "FocalLength": 35.0,
+            "FocalLengthIn35mmFormat": 35.0,
+            "FNumber": 1.4,
+            "ISO": 3200,
+            "DateTimeOriginal": "2026:11:10 21:15:00",
+        })
+        self.assertEqual(rec["fn"], 1.4)
+        self.assertEqual(rec["iso"], 3200)
+
+        ds = {
+            "photos": [
+                {
+                    "date": "2026-11-10", "hour": 21, "ts": 1.0, "has_sub": 0,
+                    "stem": "n1", "drive_mode": "single", "seq": 0, "burst_uuid": "",
+                    "outing": "Night", "root": "Photos", "camera": "Sony α7 IV",
+                    "lens": "FE 35mm F1.4 GM", "gear_type": "camera",
+                    "fl35": 35.0, "fl_phys": 35.0, "fnum": 1.4, "iso": 3200,
+                    "rating": 5, "pick": 1, "orient": "L", "burst_rep": 1,
+                    "burst_rating": 5, "burst_pick": 1,
+                }
+            ],
+            "health": {"logical_photos": 1, "rated_photos": 1},
+        }
+        payload = build_report_payload(ds)
+        self.assertEqual(len(payload["rows"][0]), 16)
+        self.assertEqual(payload["rows"][0][14], 1.4)
+        self.assertEqual(payload["rows"][0][15], 3200)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_html = Path(tmp) / "exp.html"
+            build_html_report(ds, PROJECT_ROOT / "templates" / "report_template.html", out_html, default_lang="zh")
+            html_text = out_html.read_text(encoding="utf-8")
+            self.assertIn("fstopBucketId", html_text)
+            self.assertIn("summarizeExposure", html_text)
+            self.assertNotIn('id="apertureChart"', html_text)
+            node = shutil.which("node")
+            if node:
+                m = re.search(r"<script>\n(.*?)\n</script>", html_text, re.S)
+                self.assertIsNotNone(m)
+                js_file = Path(tmp) / "exp_check.js"
+                js_file.write_text(m.group(1), encoding="utf-8")
+                proc = subprocess.run([node, "--check", str(js_file)], capture_output=True, text=True)
+                self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+
+    def test_unrated_report_picks_most_shot_lens_and_includes_notice(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            ds = {
+                "photos": [
+                    {
+                        "date": "2026-05-01", "hour": 10, "ts": 1.0, "has_sub": 0,
+                        "stem": "a1", "drive_mode": "single", "seq": 0, "burst_uuid": "",
+                        "outing": "Trip1", "root": "Photos", "camera": "Sony α7 IV",
+                        "lens": "Seldom 85mm", "gear_type": "camera", "fl35": 85.0, "fl_phys": 85.0,
+                        "rating": 0, "pick": 0, "orient": "L", "burst_rep": 1, "burst_rating": 0, "burst_pick": 0,
+                    },
+                    {
+                        "date": "2026-05-02", "hour": 11, "ts": 2.0, "has_sub": 0,
+                        "stem": "b1", "drive_mode": "single", "seq": 0, "burst_uuid": "",
+                        "outing": "Trip1", "root": "Photos", "camera": "Sony α7 IV",
+                        "lens": "Main 35mm", "gear_type": "camera", "fl35": 35.0, "fl_phys": 35.0,
+                        "rating": 0, "pick": 0, "orient": "L", "burst_rep": 1, "burst_rating": 0, "burst_pick": 0,
+                    },
+                    {
+                        "date": "2026-05-02", "hour": 12, "ts": 3.0, "has_sub": 0,
+                        "stem": "b2", "drive_mode": "single", "seq": 0, "burst_uuid": "",
+                        "outing": "Trip1", "root": "Photos", "camera": "Sony α7 IV",
+                        "lens": "Main 35mm", "gear_type": "camera", "fl35": 35.0, "fl_phys": 35.0,
+                        "rating": 0, "pick": 0, "orient": "L", "burst_rep": 1, "burst_rating": 0, "burst_pick": 0,
+                    },
+                ],
+                "health": {"logical_photos": 3, "rated_photos": 0, "deduped_pairs": 0, "burst_folded_shots": 0},
+            }
+            out_html = td / "unrated_report.html"
+            build_html_report(ds, PROJECT_ROOT / "templates" / "report_template.html", out_html, default_lang="zh")
+            html_text = out_html.read_text(encoding="utf-8")
+            self.assertIn('id="unratedBanner"', html_text)
+            self.assertIn("kpiTopLens", html_text)
+            self.assertNotRegex(html_text, r"https?://")
+
+            node = shutil.which("node")
+            if node:
+                m = re.search(r"<script>\n(.*?)\n</script>", html_text, re.S)
+                self.assertIsNotNone(m)
+                script_body = m.group(1)
+                idx = script_body.index("function fmtFnum(")
+                end_idx = script_body.index("function renderKPIs(")
+                snippet = (
+                    "const DATA = "
+                    + json.dumps(build_report_payload(ds), ensure_ascii=False)
+                    + ";\nconst state = { thresh: 1, burstFold: true };\n"
+                    + "function effRating(r){return state.burstFold?r[12]:r[8];}\n"
+                    + "function effPick(r){return state.burstFold?r[13]:r[9];}\n"
+                    + "function isKeeper(r,th){return effRating(r)>=th||effPick(r)===1;}\n"
+                    + script_body[idx:end_idx]
+                    + "\nconst res = computeStats(DATA.rows);\n"
+                    + "console.log(DATA.lenses[res.mvpLens.idx].name + ':' + res.mvpLens.shots);\n"
+                )
+                run_js = td / "mvp_check.js"
+                run_js.write_text(snippet, encoding="utf-8")
+                proc = subprocess.run([node, str(run_js)], capture_output=True, text=True)
+                self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+                self.assertEqual(proc.stdout.strip(), "Main 35mm:2")
+
+                exp_idx = script_body.index("const POSTER_THEMES")
+                exp_end = script_body.index("let lastPosterRender")
+                poster_js = (
+                    "const DATA = "
+                    + json.dumps(build_report_payload(ds), ensure_ascii=False)
+                    + ";\nconst state = { year: '2026', month: 'ALL', outing: 'ALL', gear: 'ALL', thresh: 1, burstFold: true, lensIdx: null, dateStr: null, lang: 'zh', theme: 'dark' };\n"
+                    + "function tr(k, ...a){ return k; }\n"
+                    + "function lensDisplay(i){ return DATA.lenses[i].name; }\n"
+                    + "function effRating(r){return state.burstFold?r[12]:r[8];}\n"
+                    + "function effPick(r){return state.burstFold?r[13]:r[9];}\n"
+                    + "function isKeeper(r,th){return effRating(r)>=th||effPick(r)===1;}\n"
+                    + "function gearFilterCode(g){return -1;}\n"
+                    + "function getFilteredRows(){return DATA.rows;}\n"
+                    + "const STD_BUCKETS = [{id:'ultra',max:20},{id:'wide',max:30},{id:'street',max:44},{id:'std',max:64},{id:'port',max:115},{id:'tele',max:250},{id:'super',max:Infinity}];\n"
+                    + "function focalBucketId(mm){for(let i=0;i<STD_BUCKETS.length;i++){if(mm<=STD_BUCKETS[i].max)return STD_BUCKETS[i].id;}return 'super';}\n"
+                    + script_body[idx:end_idx]
+                    + "\n"
+                    + script_body[script_body.index("function computeLensServiceStats("):script_body.index("function renderQuadrant(")]
+                    + "\n"
+                    + script_body[script_body.index("function buildPersonaSummary("):script_body.index("function renderWrapped(")]
+                    + "\nconst fakeCtx = { scale(){}, save(){}, restore(){}, clip(){}, fillRect(){}, createRadialGradient(){return{addColorStop(){}};}, beginPath(){}, moveTo(){}, lineTo(){}, stroke(){}, arc(){}, arcTo(){}, closePath(){}, fill(){}, measureText(s){return{width:String(s).length*14};}, fillText(){}, set textAlign(v){}, set font(v){}, set fillStyle(v){}, set strokeStyle(v){}, set lineWidth(v){} };\n"
+                    + "const document = { createElement(){ return { width:0, height:0, getContext(){ return fakeCtx; } }; } };\n"
+                    + script_body[exp_idx:exp_end]
+                    + "\nconst meta = computePosterMeta(DATA.rows);\n"
+                    + "const r1 = renderPosterToCanvas({ theme: 'bw_dark', page: 'p1' });\n"
+                    + "const r2 = renderPosterToCanvas({ theme: 'bw_light', page: 'p2' });\n"
+                    + "console.log([meta.yearSpan, meta.peakBin.id, meta.bestLens.name, meta.worstLens.name, meta.longestLens.name, meta.camList.length, r1.canvas.width, r1.canvas.height, r2.page].join(':'));\n"
+                )
+                poster_js_file = td / "poster_check.js"
+                poster_js_file.write_text(poster_js, encoding="utf-8")
+                p2 = subprocess.run([node, str(poster_js_file)], capture_output=True, text=True)
+                self.assertEqual(p2.returncode, 0, msg=p2.stderr)
+                self.assertEqual(p2.stdout.strip(), "2026:street:Main 35mm:Seldom 85mm:Main 35mm:1:2160:2880:p2")
+
+    def test_single_root_year_archive_unwraps_outings_and_disambiguates_collisions(self):
+        self.assertEqual(_resolve_outing_parts(()), (None, ""))
+        self.assertEqual(_resolve_outing_parts(("2025",)), ("2025", ""))
+        self.assertEqual(_resolve_outing_parts(("2025", "05-Kyoto", "RAW")), ("05-Kyoto", "2025"))
+        self.assertEqual(_resolve_outing_parts(("2025年", "川西")), ("川西", "2025年"))
+        self.assertEqual(_resolve_outing_parts(("2025-05", "RAW")), ("2025-05", ""))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "Photos"
+            (archive / "2025" / "05-Kyoto").mkdir(parents=True)
+            (archive / "2025" / "SpringTrip").mkdir(parents=True)
+            (archive / "2026" / "SpringTrip").mkdir(parents=True)
+            (archive / "2024").mkdir(parents=True)
+            (archive / "loose.jpg").write_bytes(b"loose")
+
+            (archive / "2025" / "05-Kyoto" / "A.JPG").write_bytes(b"a")
+            (archive / "2025" / "SpringTrip" / "B.JPG").write_bytes(b"b")
+            (archive / "2026" / "SpringTrip" / "C.JPG").write_bytes(b"c")
+            (archive / "2024" / "D.JPG").write_bytes(b"d")
+
+            norm = GearNormalizer(PROJECT_ROOT / "gear_aliases.json")
+
+            def fake_batch(_et, paths):
+                res = []
+                for p in paths:
+                    fn = Path(p).name.upper()
+                    dt = "2025-05-01" if fn in ("A.JPG", "B.JPG") else ("2026-04-01" if fn == "C.JPG" else "2024-09-09")
+                    res.append({
+                        "ft": "JPEG", "mk": "SONY", "md": "ILCE-7M4",
+                        "lm": "FE 35mm F1.4 GM", "li": "", "ln": "", "ls": "",
+                        "fl": 35.0, "fl35": 35.0, "w": 7008, "h": 4672, "or": 1,
+                        "dt": dt, "hr": 16, "ts": 1746000000.0, "sub": 0,
+                        "dm": "single", "sq": 0, "bu": "", "rt": 4, "pk": 0,
+                    })
+                return res
+
+            with mock.patch("src.exif_scanner._run_exiftool_batch", side_effect=fake_batch):
+                ds = scan_libraries(
+                    photo_roots=[archive],
+                    exiftool_path="exiftool",
+                    normalizer=norm,
+                    use_cache=False,
+                    use_db=False,
+                    lang="en",
+                )
+
+            outings = {p["outing"] for p in ds["photos"]}
+            self.assertEqual(
+                outings,
+                {"05-Kyoto", "2025/SpringTrip", "2026/SpringTrip", "2024", "2024-09-09"},
+            )
+
     def test_real_exiftool_on_workspace_sample(self):
         et = resolve_exiftool(project_root=PROJECT_ROOT)
         sample_dir = Path(r"d:\Windows\文档\2026\2026-01-01")
@@ -555,7 +904,7 @@ class TestScannerAndReport(unittest.TestCase):
             self.assertEqual(ds["health"]["logical_photos"], 2)
             payload = build_report_payload(ds)
             self.assertEqual(len(payload["rows"]), 2)
-            self.assertEqual(len(payload["rows"][0]), 14)
+            self.assertEqual(len(payload["rows"][0]), 16)
 
 
 class TestAppPaths(unittest.TestCase):
@@ -596,6 +945,10 @@ class TestAppPaths(unittest.TestCase):
                 self.assertEqual(
                     get_app_data_dir(),
                     (home / "Library" / "Application Support" / "lens-note").resolve(),
+                )
+                self.assertEqual(
+                    get_user_aliases_path(),
+                    (home / "Library" / "Application Support" / "lens-note" / "user_aliases.json").resolve(),
                 )
                 self.assertEqual(get_output_dir(), (home / "Documents" / "lens-note").resolve())
                 tools_dirs = get_tools_search_dirs()
@@ -837,6 +1190,12 @@ class TestGuiHelpers(unittest.TestCase):
             os.utime(exact, (1000, 1000))
             os.utime(other, (2000, 2000))
 
+            saved = list_saved_reports(out_dir)
+            self.assertEqual([e["title"] for e in saved], ["old", "2025_2026"])
+            self.assertRegex(saved[0]["mtime_str"], r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$")
+            self.assertTrue(saved[0]["size_str"].endswith(("KB", "MB")))
+            self.assertEqual(len(list_saved_reports(out_dir, limit=1)), 1)
+
             self.assertEqual(find_latest_report(out_dir, [r25, r26]), exact)
             exact.unlink()
             self.assertEqual(find_latest_report(out_dir, [r25, r26]), other)
@@ -858,6 +1217,25 @@ class TestGuiHelpers(unittest.TestCase):
         self.assertIn("120", en_text)
         self.assertIn("25.0%", en_text)
         self.assertIn("2026_lens-note.html", en_text)
+
+        diag_ok, warn_ok = format_scan_diagnostics(
+            {"db_sources": ["Lightroom Classic (42)"], "burst_folded_shots": 15, "skipped_videos": 3},
+            use_db=True,
+            lang="zh",
+        )
+        self.assertFalse(warn_ok)
+        self.assertIn("Lightroom Classic (42)", diag_ok)
+        self.assertIn("15", diag_ok)
+        self.assertIn("3", diag_ok)
+
+        diag_warn, warn_flag = format_scan_diagnostics(
+            {"logical_photos": 100, "rated_photos": 0, "lock_warnings": ["LR locked"], "unknown_lens": 7},
+            use_db=True,
+            lang="en",
+        )
+        self.assertTrue(warn_flag)
+        self.assertIn("Lightroom lock", diag_warn)
+        self.assertIn("7 unknown lens", diag_warn)
 
     def test_gui_import_guard_when_pyside6_missing(self):
         import builtins
@@ -935,6 +1313,48 @@ class TestGuiHelpers(unittest.TestCase):
             win.toggle_language()
             app.processEvents()
             self.assertEqual(win.lang, "en")
+
+            out_dir = td / "output"
+            out_dir.mkdir(exist_ok=True)
+            rep1 = out_dir / "Kyoto_lens-note.html"
+            rep2 = out_dir / "2026_lens-note.html"
+            rep1.write_text("<html>1</html>", encoding="utf-8")
+            rep2.write_text("<html>2</html>", encoding="utf-8")
+            opened: list[Path] = []
+            win.open_browser_fn = opened.append
+            win._refresh_last_report_state()
+            app.processEvents()
+            actions = win.history_menu.actions()
+            self.assertGreaterEqual(len(actions), 4)
+            actions[0].trigger()
+            self.assertEqual(len(opened), 1)
+
+            win._on_scan_done(
+                {
+                    "logical_photos": 180,
+                    "deduped_pairs": 40,
+                    "rated_photos": 36,
+                    "elapsed_sec": 0.45,
+                    "db_sources": ["Lightroom Classic (36)"],
+                    "lock_warnings": ["LR locked"],
+                    "unknown_lens": 5,
+                    "skipped_videos": 4,
+                },
+                str(rep1),
+            )
+            app.processEvents()
+            self.assertTrue(win.diag_frame.isVisible())
+            self.assertTrue(win.diag_frame.property("warn"))
+            self.assertIn("Lightroom", win.diag_label.text())
+
+            dlg = win._build_alias_dialog()
+            self.assertIsNotNone(dlg)
+            dlg.close()
+
+            cat_dlg = win._build_catalogs_dialog()
+            self.assertIsNotNone(cat_dlg)
+            cat_dlg.close()
+
             for th in ("bw_light", "bw_dark", "slate_blue", "auto"):
                 win.set_theme(th)
                 app.processEvents()

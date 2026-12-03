@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 import webbrowser
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -20,6 +21,7 @@ from .app_paths import (
     get_config_path,
     get_output_dir,
     get_template_path,
+    get_user_aliases_path,
     get_user_tools_dir,
 )
 from .exif_scanner import scan_libraries
@@ -109,8 +111,8 @@ THEMES: dict[str, dict[str, Any]] = {
         "ready_border": "#214632",
         "ready_text": "#52C984",
         "warn_bg": "#2B1615",
-        "warn_border": "#5E2B28",
-        "warn_text": "#F27A6E",
+        "warn_border": "#6E332F",
+        "warn_text": "#FFA49B",
         "danger_hover_bg": "#341B19",
         "danger_text": "#F27A6E",
         "switch_off_bg": "#27272E",
@@ -378,6 +380,31 @@ QLabel#HeroTitle {{
     font-weight: 600;
     color: {p['text']};
 }}
+QLabel#HeroCaps {{
+    background-color: {p['pill_bg']};
+    border: 1px solid {p['pill_border']};
+    border-radius: 10px;
+    padding: 3px 10px;
+    font-size: 11px;
+    color: {p['text_soft']};
+}}
+QFrame#DiagBanner {{
+    background-color: {p['surface_alt']};
+    border: 1px solid {p['card_border']};
+    border-radius: 8px;
+}}
+QFrame#DiagBanner[warn="true"] {{
+    background-color: {p['warn_bg']};
+    border: 1px solid {p['warn_border']};
+}}
+QLabel#DiagText {{
+    font-size: 11.5px;
+    color: {p['text_soft']};
+}}
+QLabel#DiagText[warn="true"] {{
+    color: {p['warn_text']};
+    font-weight: 500;
+}}
 QLabel#FolderName {{
     font-size: 13px;
     font-weight: 600;
@@ -388,12 +415,12 @@ QLabel#FolderPath {{
     color: {p['muted']};
 }}
 QLabel#StatValue {{
-    font-size: 17px;
+    font-size: 16.5px;
     font-weight: 700;
     color: {p['text']};
 }}
 QLabel#StatValueAccent {{
-    font-size: 17px;
+    font-size: 16.5px;
     font-weight: 700;
     color: {p['accent']};
 }}
@@ -534,7 +561,8 @@ QPushButton#HeaderPillBtn:hover {{
     border-color: {p['accent']};
     color: {p['text']};
 }}
-QPushButton#HeaderPillBtn::menu-indicator {{
+QPushButton#HeaderPillBtn::menu-indicator,
+QPushButton#HistoryMenuBtn::menu-indicator {{
     image: none;
     width: 0px;
 }}
@@ -603,6 +631,52 @@ def parse_exclude_text(raw: str) -> list[str]:
     return [part.strip() for part in re.split(r"[,，]+", raw) if part.strip()]
 
 
+def format_report_size(size_bytes: int) -> str:
+    """Format report HTML file size cleanly for history menus."""
+    if size_bytes >= 1024 * 1024:
+        return f"{size_bytes / (1024 * 1024):.1f} MB"
+    kb = max(1, round(size_bytes / 1024)) if size_bytes > 0 else 0
+    return f"{kb} KB"
+
+
+def list_saved_reports(output_dir: Path, limit: int = 15) -> list[dict[str, Any]]:
+    """List saved HTML reports sorted newest-first with display metadata."""
+    out_dir = Path(output_dir)
+    if not out_dir.is_dir():
+        return []
+    candidates = [p for p in out_dir.glob("*_lens-note.html") if p.is_file()]
+    if not candidates:
+        candidates = [p for p in out_dir.glob("*.html") if p.is_file()]
+    items: list[tuple[float, str, dict[str, Any]]] = []
+    for p in candidates:
+        try:
+            st = p.stat()
+        except OSError:
+            continue
+        stem = p.stem
+        if stem.endswith("_lens-note"):
+            title = stem[: -len("_lens-note")] or stem
+        else:
+            title = stem
+        items.append(
+            (
+                st.st_mtime,
+                p.name.lower(),
+                {
+                    "path": p,
+                    "title": title,
+                    "mtime": st.st_mtime,
+                    "mtime_str": datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M"),
+                    "size_bytes": st.st_size,
+                    "size_str": format_report_size(st.st_size),
+                },
+            )
+        )
+    items.sort(key=lambda x: (-x[0], x[1]))
+    max_items = max(1, limit)
+    return [entry for _, _, entry in items[:max_items]]
+
+
 def find_latest_report(output_dir: Path, roots: list[Path]) -> Optional[Path]:
     """Return matching report for current roots if present, else most recent *_lens-note.html."""
     out_dir = Path(output_dir)
@@ -612,13 +686,8 @@ def find_latest_report(output_dir: Path, roots: list[Path]) -> Optional[Path]:
         preferred = out_dir / make_output_filename(roots)
         if preferred.is_file():
             return preferred
-    candidates = [p for p in out_dir.glob("*_lens-note.html") if p.is_file()]
-    if not candidates:
-        candidates = [p for p in out_dir.glob("*.html") if p.is_file()]
-    if not candidates:
-        return None
-    candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-    return candidates[0]
+    saved = list_saved_reports(out_dir, limit=1)
+    return saved[0]["path"] if saved else None
 
 
 def format_gui_summary(health: dict[str, Any], out_path: Path, lang: str) -> str:
@@ -629,6 +698,59 @@ def format_gui_summary(health: dict[str, Any], out_path: Path, lang: str) -> str
     pct = (rated / total * 100.0) if total else 0.0
     elapsed = float(health.get("elapsed_sec", 0.0))
     return t(lang, "gui_summary_tpl", total, deduped, rated, pct, elapsed, str(out_path))
+
+
+def format_scan_diagnostics(health: dict[str, Any], use_db: bool, lang: str) -> tuple[str, bool]:
+    """Build compact scan source & warning diagnostics for the post-scan GUI banner."""
+    db_sources = [str(s) for s in (health.get("db_sources") or []) if str(s).strip()]
+    lock_warnings = [str(w) for w in (health.get("lock_warnings") or []) if str(w).strip()]
+    db_warnings = [str(w) for w in (health.get("db_warnings") or []) if str(w).strip()]
+    burst_folded = int(health.get("burst_folded_shots") or 0)
+    skipped_videos = int(health.get("skipped_videos") or 0)
+    unknown_lens = int(health.get("unknown_lens") or 0)
+    missing_exif = int(health.get("missing_exif") or 0)
+    logical_photos = int(health.get("logical_photos") or 0)
+    rated_photos = int(health.get("rated_photos") or 0)
+
+    is_zh = lang != "en"
+    info_parts: list[str] = []
+    if db_sources:
+        joined = ", ".join(db_sources)
+        info_parts.append(f"星标源: {joined}" if is_zh else f"Ratings: {joined}")
+    elif not use_db:
+        info_parts.append("星标源: 仅图片内嵌 / XMP（已关闭软件库）" if is_zh else "Ratings: Embedded / XMP only (DB off)")
+    elif logical_photos > 0 and rated_photos == 0:
+        info_parts.append("未检测到软件星标库，仅使用内嵌 / XMP 星标" if is_zh else "No rating DB found; using embedded / XMP only")
+    else:
+        info_parts.append("星标源: 图片内嵌 / XMP" if is_zh else "Ratings: Embedded / XMP")
+
+    if burst_folded > 0:
+        info_parts.append(f"连拍折叠 {burst_folded:,} 张" if is_zh else f"{burst_folded:,} burst frames folded")
+    if skipped_videos > 0:
+        info_parts.append(f"跳过视频 {skipped_videos:,} 个" if is_zh else f"{skipped_videos:,} video(s) skipped")
+
+    warn_parts: list[str] = []
+    if lock_warnings:
+        warn_parts.append(
+            "检测到 Lightroom 正在运行（目录已锁定，关闭 Lr 后重扫可同步最新星标）"
+            if is_zh
+            else "Lightroom lock detected (close Lr & rescan for latest stars)"
+        )
+    if db_warnings:
+        warn_parts.append(
+            f"部分软件星标库读取被跳过（{len(db_warnings)} 条）"
+            if is_zh
+            else f"{len(db_warnings)} software DB read warning(s) skipped"
+        )
+    if unknown_lens > 0:
+        warn_parts.append(f"未识别镜头 {unknown_lens:,} 张" if is_zh else f"{unknown_lens:,} unknown lens(es)")
+    if missing_exif > 0:
+        warn_parts.append(f"缺失 EXIF {missing_exif:,} 张" if is_zh else f"{missing_exif:,} missing EXIF")
+
+    lines = [" · ".join(info_parts)]
+    if warn_parts:
+        lines.append(("注意: " if is_zh else "Note: ") + " · ".join(warn_parts))
+    return "\n".join(lines), bool(warn_parts)
 
 
 def run_install_exiftool_task(
@@ -650,6 +772,85 @@ def run_install_exiftool_task(
         resolved = ""
     finally:
         on_done(resolved)
+
+
+def load_user_aliases(user_aliases_path: Path) -> dict[str, Any]:
+    """Read writable user_aliases.json safely, normalizing top-level lenses/cameras dicts."""
+    p = Path(user_aliases_path)
+    if p.is_file():
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                lenses = data.get("lenses")
+                cameras = data.get("cameras")
+                return {
+                    "lenses": {str(k): str(v) for k, v in lenses.items()} if isinstance(lenses, dict) else {},
+                    "cameras": dict(cameras) if isinstance(cameras, dict) else {},
+                }
+        except Exception:
+            pass
+    return {"lenses": {}, "cameras": {}}
+
+
+def save_user_aliases(user_aliases_path: Path, data: dict[str, Any]) -> None:
+    """Persist cleaned user lens/camera alias overrides to user_aliases.json."""
+    p = Path(user_aliases_path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    lenses_clean = {
+        str(k).strip(): str(v).strip()
+        for k, v in (data.get("lenses") or {}).items()
+        if str(k).strip() and str(v).strip()
+    }
+    cameras_clean = dict(data.get("cameras") or {})
+    payload = {"lenses": lenses_clean, "cameras": cameras_clean}
+    p.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def collect_observed_lenses_from_cache(
+    cache_path: Path,
+    normalizer: GearNormalizer,
+    user_lenses: Optional[dict[str, str]] = None,
+) -> list[dict[str, Any]]:
+    """Aggregate unique raw EXIF lens strings from incremental cache plus any saved user overrides."""
+    raw_counts: dict[str, int] = {}
+    if Path(cache_path).is_file():
+        try:
+            loaded = json.loads(Path(cache_path).read_text(encoding="utf-8"))
+            entries = loaded.get("entries", {}) if isinstance(loaded, dict) else {}
+            if isinstance(entries, dict):
+                for rec in entries.values():
+                    meta = rec.get("meta") if isinstance(rec, dict) else None
+                    if not isinstance(meta, dict):
+                        continue
+                    ft = str(meta.get("ft") or "").upper()
+                    if ft == "XMP":
+                        continue
+                    raw_key = normalizer.pick_raw_lens_key(
+                        str(meta.get("lm") or ""),
+                        str(meta.get("li") or ""),
+                        str(meta.get("ln") or ""),
+                        str(meta.get("ls") or ""),
+                    )
+                    if raw_key:
+                        raw_counts[raw_key] = raw_counts.get(raw_key, 0) + 1
+        except Exception:
+            pass
+
+    overrides = user_lenses or {}
+    all_keys = set(raw_counts.keys()) | set(overrides.keys())
+    rows: list[dict[str, Any]] = []
+    for rk in all_keys:
+        norm_name = normalizer.normalize_lens(rk, "", "", "")
+        rows.append(
+            {
+                "raw": rk,
+                "default_name": norm_name,
+                "user_target": overrides.get(rk, ""),
+                "count": raw_counts.get(rk, 0),
+            }
+        )
+    rows.sort(key=lambda item: (-item["count"], item["raw"].lower()))
+    return rows
 
 
 def open_path_in_os(target: Path) -> None:
@@ -684,15 +885,23 @@ def _default_config_saver(
     exclude_folders: list[str],
     lang: str,
     theme: str = "auto",
+    custom_catalogs: Optional[list[str]] = None,
 ) -> None:
     cfg_path = get_config_path(project_root)
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
+    if custom_catalogs is None:
+        existing = _default_config_loader(project_root)
+        cats = list(existing.get("CustomCatalogs") or [])
+    else:
+        cats = list(custom_catalogs)
+    payload: dict[str, Any] = {
         "PhotoRoots": photo_roots,
         "ExcludeFolders": exclude_folders,
         "Lang": lang,
         "Theme": theme,
     }
+    if cats:
+        payload["CustomCatalogs"] = cats
     cfg_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
@@ -959,10 +1168,13 @@ if _HAS_PYSIDE6:
             self.open_browser_fn = open_browser_fn or open_path_in_os
             self._config_loader = config_loader or (lambda: _default_config_loader(self.project_root))
             self._config_saver = config_saver or (
-                lambda r, e, l, th="auto": _default_config_saver(self.project_root, r, e, l, th)
+                lambda r, e, l, th="auto", cc=None: _default_config_saver(self.project_root, r, e, l, th, cc)
             )
             self._busy = False
             self._last_report: Optional[Path] = None
+            self._last_health: Optional[dict[str, Any]] = None
+            self._last_use_db: bool = True
+            self._saved_reports_count: int = 0
             self._row_widgets: list[_FolderRowWidget] = []
 
             cfg = self._config_loader()
@@ -975,11 +1187,14 @@ if _HAS_PYSIDE6:
 
             saved_roots = [str(Path(r).resolve()) for r in (cfg.get("PhotoRoots") or []) if Path(r).is_dir()]
             raw_excludes = list(cfg.get("ExcludeFolders") or [])
+            self.custom_catalogs: list[str] = [
+                str(Path(c).resolve()) for c in (cfg.get("CustomCatalogs") or []) if str(c).strip() and Path(c).is_file()
+            ]
             if initial_roots:
                 merged, _, _ = merge_dropped_folders(saved_roots, initial_roots)
                 self.photo_roots = merged
                 if merged != saved_roots:
-                    self._save_config(merged, raw_excludes, self.lang, self.theme_key)
+                    self._save_config(merged, raw_excludes, self.lang, self.theme_key, self.custom_catalogs)
             else:
                 self.photo_roots = saved_roots
             self.exclude_folders: list[str] = raw_excludes
@@ -992,8 +1207,8 @@ if _HAS_PYSIDE6:
             self._bridge.install_done.connect(self._on_install_done)
 
             self.setAcceptDrops(True)
-            self.setMinimumSize(620, 540)
-            self.resize(680, 600)
+            self.setMinimumSize(680, 640)
+            self.resize(700, 680)
             self._build_ui()
             self._connect_system_theme_signal()
             self._apply_theme()
@@ -1017,14 +1232,22 @@ if _HAS_PYSIDE6:
                 self._apply_theme()
 
         def _save_config(
-            self, roots: list[str], excludes: list[str], lang: str, theme: Optional[str] = None
+            self,
+            roots: list[str],
+            excludes: list[str],
+            lang: str,
+            theme: Optional[str] = None,
+            custom_catalogs: Optional[list[str]] = None,
         ) -> None:
             chosen_theme = theme or self.theme_key
+            cats = self.custom_catalogs if custom_catalogs is None else custom_catalogs
             try:
                 sig = inspect.signature(self._config_saver)
                 params = list(sig.parameters.values())
                 accepts_var = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in params)
-                if accepts_var or len(params) >= 4:
+                if accepts_var or len(params) >= 5:
+                    self._config_saver(roots, excludes, lang, chosen_theme, cats)
+                elif len(params) >= 4:
                     self._config_saver(roots, excludes, lang, chosen_theme)
                 else:
                     self._config_saver(roots, excludes, lang)
@@ -1033,7 +1256,13 @@ if _HAS_PYSIDE6:
 
         def _persist_current_config(self) -> None:
             self.exclude_folders = parse_exclude_text(self.exclude_edit.text())
-            self._save_config(self.photo_roots, self.exclude_folders, self.lang, self.theme_key)
+            self._save_config(
+                self.photo_roots,
+                self.exclude_folders,
+                self.lang,
+                self.theme_key,
+                self.custom_catalogs,
+            )
 
         def set_theme(self, theme_key: str) -> None:
             if self._busy:
@@ -1189,9 +1418,13 @@ if _HAS_PYSIDE6:
             self.hero_sub = QtWidgets.QLabel()
             self.hero_sub.setObjectName("MutedLabel")
             self.hero_sub.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+            self.hero_caps = QtWidgets.QLabel()
+            self.hero_caps.setObjectName("HeroCaps")
+            self.hero_caps.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
             hero_lay.addWidget(self.hero_icon)
             hero_lay.addWidget(self.hero_title)
             hero_lay.addWidget(self.hero_sub)
+            hero_lay.addWidget(self.hero_caps, 0, QtCore.Qt.AlignmentFlag.AlignCenter)
             self.drop_stack.addWidget(hero_page)
 
             # Page 1: Scrollable Folder Row Cards
@@ -1206,7 +1439,7 @@ if _HAS_PYSIDE6:
             self.folders_scroll.setWidget(scroll_body)
             self.drop_stack.addWidget(self.folders_scroll)
 
-            self.drop_frame.setMinimumHeight(130)
+            self.drop_frame.setMinimumHeight(124)
             fc_lay.addWidget(self.drop_frame, 1)
             root_layout.addWidget(folders_card, 1)
 
@@ -1234,9 +1467,19 @@ if _HAS_PYSIDE6:
             self.cache_cb.setChecked(True)
             self.db_cb = _ToggleSwitch()
             self.db_cb.setChecked(True)
+            self.catalog_btn = QtWidgets.QPushButton()
+            self.catalog_btn.setObjectName("GhostSmallBtn")
+            self.catalog_btn.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+            self.catalog_btn.clicked.connect(self._on_manage_catalogs)
+            self.alias_btn = QtWidgets.QPushButton()
+            self.alias_btn.setObjectName("GhostSmallBtn")
+            self.alias_btn.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+            self.alias_btn.clicked.connect(self._on_manage_aliases)
             opts_row.addWidget(self.cache_cb)
             opts_row.addWidget(self.db_cb)
             opts_row.addStretch(1)
+            opts_row.addWidget(self.catalog_btn)
+            opts_row.addWidget(self.alias_btn)
             pr_lay.addLayout(opts_row)
             root_layout.addWidget(prefs_card)
 
@@ -1258,6 +1501,9 @@ if _HAS_PYSIDE6:
 
             # Stat mini-cards (visible after scan completes)
             self.stats_frame = QtWidgets.QFrame()
+            self.stats_frame.setSizePolicy(
+                QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Fixed
+            )
             st_lay = QtWidgets.QHBoxLayout(self.stats_frame)
             st_lay.setContentsMargins(0, 2, 0, 0)
             st_lay.setSpacing(8)
@@ -1265,19 +1511,42 @@ if _HAS_PYSIDE6:
             for idx in range(3):
                 sc = QtWidgets.QFrame()
                 sc.setObjectName("StatCard")
+                sc.setMinimumHeight(60)
                 sc_v = QtWidgets.QVBoxLayout(sc)
-                sc_v.setContentsMargins(10, 7, 10, 7)
-                sc_v.setSpacing(1)
+                sc_v.setContentsMargins(12, 9, 12, 9)
+                sc_v.setSpacing(3)
                 val_lbl = QtWidgets.QLabel("-")
                 val_lbl.setObjectName("StatValueAccent" if idx == 2 else "StatValue")
+                val_lbl.setMinimumHeight(22)
                 cap_lbl = QtWidgets.QLabel()
                 cap_lbl.setObjectName("StatCaption")
+                cap_lbl.setMinimumHeight(16)
                 sc_v.addWidget(val_lbl)
                 sc_v.addWidget(cap_lbl)
                 st_lay.addWidget(sc, 1)
                 self._stat_cards.append((val_lbl, cap_lbl))
             self.stats_frame.setVisible(False)
             act_lay.addWidget(self.stats_frame)
+
+            # Post-scan source & health diagnostics banner
+            self.diag_frame = QtWidgets.QFrame()
+            self.diag_frame.setObjectName("DiagBanner")
+            self.diag_frame.setProperty("warn", False)
+            self.diag_frame.setSizePolicy(
+                QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Minimum
+            )
+            dg_lay = QtWidgets.QVBoxLayout(self.diag_frame)
+            dg_lay.setContentsMargins(11, 8, 11, 8)
+            self.diag_label = QtWidgets.QLabel()
+            self.diag_label.setObjectName("DiagText")
+            self.diag_label.setProperty("warn", False)
+            self.diag_label.setWordWrap(True)
+            self.diag_label.setSizePolicy(
+                QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Minimum
+            )
+            dg_lay.addWidget(self.diag_label)
+            self.diag_frame.setVisible(False)
+            act_lay.addWidget(self.diag_frame)
 
             # Log/error readout (hidden when idle)
             self.summary_box = QtWidgets.QPlainTextEdit()
@@ -1296,19 +1565,21 @@ if _HAS_PYSIDE6:
             self.rescan_btn.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
             self.open_last_btn = QtWidgets.QPushButton()
             self.open_last_btn.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
-            self.open_dir_btn = QtWidgets.QPushButton()
-            self.open_dir_btn.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+            self.history_btn = QtWidgets.QPushButton()
+            self.history_btn.setObjectName("HistoryMenuBtn")
+            self.history_btn.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+            self.history_menu = QtWidgets.QMenu(self)
+            self.history_btn.setMenu(self.history_menu)
 
             self.run_btn.clicked.connect(lambda: self._start_scan(force_rescan=False))
             self.rescan_btn.clicked.connect(lambda: self._start_scan(force_rescan=True))
             self.open_last_btn.clicked.connect(self._on_open_last_report)
-            self.open_dir_btn.clicked.connect(self._on_open_output_dir)
 
             btn_row.addWidget(self.run_btn)
             btn_row.addWidget(self.rescan_btn)
             btn_row.addStretch(1)
             btn_row.addWidget(self.open_last_btn)
-            btn_row.addWidget(self.open_dir_btn)
+            btn_row.addWidget(self.history_btn)
             act_lay.addLayout(btn_row)
 
             root_layout.addWidget(act_card)
@@ -1330,22 +1601,28 @@ if _HAS_PYSIDE6:
             self.drop_hint_label.setText(t(self.lang, "gui_drop_hint"))
             self.hero_title.setText(t(self.lang, "gui_drop_hero_title"))
             self.hero_sub.setText(t(self.lang, "gui_drop_hero_sub"))
+            self.hero_caps.setText(t(self.lang, "gui_drop_hero_caps"))
             self.add_btn.setText(t(self.lang, "gui_btn_add"))
             self.clear_btn.setText(t(self.lang, "gui_btn_clear"))
             self.exclude_label.setText(t(self.lang, "gui_excludes_label"))
             self.exclude_edit.setPlaceholderText(t(self.lang, "gui_excludes_ph"))
             self.cache_cb.setText(t(self.lang, "gui_opt_cache"))
+            self.cache_cb.setToolTip(t(self.lang, "gui_opt_cache_tip"))
             self.db_cb.setText(t(self.lang, "gui_opt_db"))
+            self.db_cb.setToolTip(t(self.lang, "gui_opt_db_tip"))
+            self._refresh_catalog_btn_label()
+            self.alias_btn.setText(t(self.lang, "gui_btn_aliases"))
             self.et_install_btn.setText(t(self.lang, "gui_et_missing"))
             self.run_btn.setText(t(self.lang, "gui_btn_run"))
             self.rescan_btn.setText(t(self.lang, "gui_btn_rescan"))
             self.open_last_btn.setText(t(self.lang, "gui_btn_open_last"))
-            self.open_dir_btn.setText(t(self.lang, "gui_btn_open_dir"))
+            self._refresh_last_report_state()
             stat_keys = ("gui_stat_photos", "gui_stat_pairs", "gui_stat_keeper")
             for idx, (_, cap_lbl) in enumerate(self._stat_cards):
                 cap_lbl.setText(t(self.lang, stat_keys[idx]))
             if not self._busy and not self.stats_frame.isVisible():
                 self.status_label.setText(t(self.lang, "gui_status_idle"))
+            self._refresh_diag_banner()
             self._refresh_exiftool_status()
 
         def toggle_language(self) -> None:
@@ -1395,9 +1672,35 @@ if _HAS_PYSIDE6:
 
         def _refresh_last_report_state(self) -> None:
             out_dir = get_output_dir(self.project_root)
-            latest = find_latest_report(out_dir, [Path(r) for r in self.photo_roots])
+            roots = [Path(r) for r in self.photo_roots]
+            latest = find_latest_report(out_dir, roots)
             self._last_report = latest
             self.open_last_btn.setEnabled(not self._busy and latest is not None)
+            self.open_last_btn.setToolTip(str(latest) if latest is not None else "")
+
+            saved = list_saved_reports(out_dir, limit=15)
+            self._saved_reports_count = len(saved)
+            self.history_btn.setText(t(self.lang, "gui_btn_history", self._saved_reports_count))
+            self.history_btn.setEnabled(not self._busy)
+
+            self.history_menu.clear()
+            if saved:
+                for entry in saved:
+                    rp = entry["path"]
+                    label = f"{entry['title']}  ·  {entry['mtime_str']}  ·  {entry['size_str']}"
+                    act = QtGui.QAction(label, self.history_menu)
+                    act.setCheckable(True)
+                    act.setChecked(latest is not None and rp.resolve() == latest.resolve())
+                    act.triggered.connect(lambda _chk=False, p=rp: self.open_browser_fn(p))
+                    self.history_menu.addAction(act)
+            else:
+                empty_act = QtGui.QAction(t(self.lang, "gui_history_empty"), self.history_menu)
+                empty_act.setEnabled(False)
+                self.history_menu.addAction(empty_act)
+            self.history_menu.addSeparator()
+            open_dir_act = QtGui.QAction(t(self.lang, "gui_btn_open_dir"), self.history_menu)
+            open_dir_act.triggered.connect(self._on_open_output_dir)
+            self.history_menu.addAction(open_dir_act)
 
         def _set_busy(self, busy: bool) -> None:
             self._busy = busy
@@ -1408,9 +1711,12 @@ if _HAS_PYSIDE6:
                 self.exclude_edit,
                 self.cache_cb,
                 self.db_cb,
+                self.catalog_btn,
+                self.alias_btn,
                 self.et_install_btn,
                 self.run_btn,
                 self.rescan_btn,
+                self.history_btn,
             ):
                 w.setEnabled(not busy)
             for row_w in self._row_widgets:
@@ -1472,6 +1778,224 @@ if _HAS_PYSIDE6:
             self._refresh_folders_list()
             self._refresh_last_report_state()
             self._persist_current_config()
+
+        def _build_alias_dialog(self) -> QtWidgets.QDialog:
+            aliases_path = get_aliases_path(self.project_root)
+            user_aliases_path = get_user_aliases_path(self.project_root)
+            cache_path = get_cache_path(self.project_root)
+            user_data = load_user_aliases(user_aliases_path)
+            user_lenses: dict[str, str] = dict(user_data.get("lenses") or {})
+            base_norm = GearNormalizer(aliases_path)
+            rows = collect_observed_lenses_from_cache(cache_path, base_norm, user_lenses)
+
+            dlg = QtWidgets.QDialog(self)
+            dlg.setWindowTitle(t(self.lang, "gui_alias_title"))
+            dlg.resize(660, 440)
+            pal = self._active_palette
+            dlg.setStyleSheet(
+                f"QDialog {{ background-color: {pal['bg']}; color: {pal['text']}; }}"
+                f"QTableWidget {{ background-color: {pal['card']}; color: {pal['text']}; border: 1px solid {pal['card_border']}; border-radius: 8px; gridline-color: {pal['card_border']}; }}"
+                f"QHeaderView::section {{ background-color: {pal['surface_alt']}; color: {pal['text_soft']}; border: none; border-bottom: 1px solid {pal['card_border']}; padding: 6px 8px; font-weight: 600; }}"
+            )
+            lay = QtWidgets.QVBoxLayout(dlg)
+            lay.setContentsMargins(16, 14, 16, 14)
+            lay.setSpacing(10)
+
+            desc = QtWidgets.QLabel(t(self.lang, "gui_alias_desc"))
+            desc.setObjectName("MutedLabel")
+            desc.setWordWrap(True)
+            lay.addWidget(desc)
+
+            table = QtWidgets.QTableWidget(len(rows), 3, dlg)
+            table.setHorizontalHeaderLabels([
+                t(self.lang, "gui_alias_raw"),
+                t(self.lang, "gui_alias_target"),
+                t(self.lang, "gui_alias_count"),
+            ])
+            table.verticalHeader().setVisible(False)
+            table.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.Stretch)
+            table.horizontalHeader().setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeMode.Stretch)
+            table.horizontalHeader().setSectionResizeMode(2, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+
+            def _populate_row(r_idx: int, entry: dict[str, Any]) -> None:
+                raw_item = QtWidgets.QTableWidgetItem(entry["raw"])
+                raw_item.setFlags(raw_item.flags() & ~QtCore.Qt.ItemFlag.ItemIsEditable)
+                tgt_val = entry.get("user_target") or ""
+                tgt_item = QtWidgets.QTableWidgetItem(tgt_val)
+                if not tgt_val and entry.get("default_name"):
+                    tgt_item.setToolTip(entry["default_name"])
+                cnt_item = QtWidgets.QTableWidgetItem(str(entry.get("count", 0)))
+                cnt_item.setFlags(cnt_item.flags() & ~QtCore.Qt.ItemFlag.ItemIsEditable)
+                cnt_item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+                table.setItem(r_idx, 0, raw_item)
+                table.setItem(r_idx, 1, tgt_item)
+                table.setItem(r_idx, 2, cnt_item)
+
+            for idx, entry in enumerate(rows):
+                _populate_row(idx, entry)
+            lay.addWidget(table, 1)
+
+            add_row = QtWidgets.QHBoxLayout()
+            add_row.setSpacing(8)
+            raw_in = QtWidgets.QLineEdit(dlg)
+            raw_in.setPlaceholderText(t(self.lang, "gui_alias_add_raw"))
+            tgt_in = QtWidgets.QLineEdit(dlg)
+            tgt_in.setPlaceholderText(t(self.lang, "gui_alias_add_target"))
+            add_rule_btn = QtWidgets.QPushButton(t(self.lang, "gui_alias_add_btn"), dlg)
+            add_rule_btn.setObjectName("GhostSmallBtn")
+
+            def _append_rule() -> None:
+                rk = raw_in.text().strip()
+                tv = tgt_in.text().strip()
+                if not rk or not tv:
+                    return
+                for r_idx in range(table.rowCount()):
+                    if table.item(r_idx, 0).text().strip().lower() == rk.lower():
+                        table.item(r_idx, 1).setText(tv)
+                        raw_in.clear()
+                        tgt_in.clear()
+                        return
+                r_idx = table.rowCount()
+                table.insertRow(r_idx)
+                _populate_row(r_idx, {"raw": rk, "default_name": rk, "user_target": tv, "count": 0})
+                raw_in.clear()
+                tgt_in.clear()
+
+            add_rule_btn.clicked.connect(_append_rule)
+            add_row.addWidget(raw_in, 1)
+            add_row.addWidget(tgt_in, 1)
+            add_row.addWidget(add_rule_btn)
+            lay.addLayout(add_row)
+
+            btn_bar = QtWidgets.QHBoxLayout()
+            clear_custom_btn = QtWidgets.QPushButton(t(self.lang, "gui_alias_clear_btn"), dlg)
+            cancel_btn = QtWidgets.QPushButton(t(self.lang, "gui_alias_cancel"), dlg)
+            save_btn = QtWidgets.QPushButton(t(self.lang, "gui_alias_save"), dlg)
+            save_btn.setObjectName("PrimaryButton")
+
+            def _clear_all_custom() -> None:
+                for r_idx in range(table.rowCount()):
+                    table.item(r_idx, 1).setText("")
+
+            def _commit() -> None:
+                new_lenses: dict[str, str] = {}
+                for r_idx in range(table.rowCount()):
+                    rk = table.item(r_idx, 0).text().strip()
+                    tv = table.item(r_idx, 1).text().strip()
+                    if rk and tv:
+                        new_lenses[rk] = tv
+                user_data["lenses"] = new_lenses
+                save_user_aliases(user_aliases_path, user_data)
+                if not self._busy:
+                    self.status_label.setText(t(self.lang, "gui_alias_saved", len(new_lenses)))
+                dlg.accept()
+
+            clear_custom_btn.clicked.connect(_clear_all_custom)
+            cancel_btn.clicked.connect(dlg.reject)
+            save_btn.clicked.connect(_commit)
+            btn_bar.addWidget(clear_custom_btn)
+            btn_bar.addStretch(1)
+            btn_bar.addWidget(cancel_btn)
+            btn_bar.addWidget(save_btn)
+            lay.addLayout(btn_bar)
+            dlg._alias_table = table  # type: ignore[attr-defined]
+            return dlg
+
+        def _on_manage_aliases(self) -> None:
+            if self._busy:
+                return
+            dlg = self._build_alias_dialog()
+            dlg.exec()
+
+        def _refresh_catalog_btn_label(self) -> None:
+            cnt = len(self.custom_catalogs)
+            self.catalog_btn.setText(
+                t(self.lang, "gui_btn_catalogs_cnt", cnt) if cnt > 0 else t(self.lang, "gui_btn_catalogs")
+            )
+
+        def _build_catalogs_dialog(self) -> QtWidgets.QDialog:
+            dlg = QtWidgets.QDialog(self)
+            dlg.setWindowTitle(t(self.lang, "gui_cat_title"))
+            dlg.resize(620, 360)
+            pal = self._active_palette
+            dlg.setStyleSheet(
+                f"QDialog {{ background-color: {pal['bg']}; color: {pal['text']}; }}"
+                f"QListWidget {{ background-color: {pal['card']}; color: {pal['text']}; border: 1px solid {pal['card_border']}; border-radius: 8px; padding: 6px; }}"
+            )
+            lay = QtWidgets.QVBoxLayout(dlg)
+            lay.setContentsMargins(16, 14, 16, 14)
+            lay.setSpacing(10)
+
+            desc = QtWidgets.QLabel(t(self.lang, "gui_cat_desc"))
+            desc.setObjectName("MutedLabel")
+            desc.setWordWrap(True)
+            lay.addWidget(desc)
+
+            list_w = QtWidgets.QListWidget(dlg)
+            for p in self.custom_catalogs:
+                list_w.addItem(p)
+            lay.addWidget(list_w, 1)
+
+            top_actions = QtWidgets.QHBoxLayout()
+            add_btn = QtWidgets.QPushButton(t(self.lang, "gui_cat_add"), dlg)
+            add_btn.setObjectName("GhostSmallBtn")
+            rm_btn = QtWidgets.QPushButton(t(self.lang, "gui_cat_remove"), dlg)
+            clear_btn = QtWidgets.QPushButton(t(self.lang, "gui_cat_clear"), dlg)
+
+            def _add_db() -> None:
+                chosen, _ = QtWidgets.QFileDialog.getOpenFileName(
+                    dlg,
+                    t(self.lang, "gui_cat_pick_title"),
+                    self.photo_roots[-1] if self.photo_roots else str(Path.home()),
+                    t(self.lang, "gui_cat_filter"),
+                )
+                if not chosen:
+                    return
+                rp = str(Path(chosen).resolve())
+                existing = [list_w.item(i).text().lower() for i in range(list_w.count())]
+                if rp.lower() not in existing:
+                    list_w.addItem(rp)
+
+            def _rm_sel() -> None:
+                for item in list_w.selectedItems():
+                    list_w.takeItem(list_w.row(item))
+
+            add_btn.clicked.connect(_add_db)
+            rm_btn.clicked.connect(_rm_sel)
+            clear_btn.clicked.connect(list_w.clear)
+            top_actions.addWidget(add_btn)
+            top_actions.addWidget(rm_btn)
+            top_actions.addWidget(clear_btn)
+            top_actions.addStretch(1)
+            lay.addLayout(top_actions)
+
+            btn_bar = QtWidgets.QHBoxLayout()
+            cancel_btn = QtWidgets.QPushButton(t(self.lang, "gui_cat_cancel"), dlg)
+            save_btn = QtWidgets.QPushButton(t(self.lang, "gui_cat_save"), dlg)
+            save_btn.setObjectName("PrimaryButton")
+
+            def _commit() -> None:
+                self.custom_catalogs = [list_w.item(i).text().strip() for i in range(list_w.count()) if list_w.item(i).text().strip()]
+                self._refresh_catalog_btn_label()
+                self._persist_current_config()
+                if not self._busy:
+                    self.status_label.setText(t(self.lang, "gui_cat_saved", len(self.custom_catalogs)))
+                dlg.accept()
+
+            cancel_btn.clicked.connect(dlg.reject)
+            save_btn.clicked.connect(_commit)
+            btn_bar.addStretch(1)
+            btn_bar.addWidget(cancel_btn)
+            btn_bar.addWidget(save_btn)
+            lay.addLayout(btn_bar)
+            dlg._cat_list = list_w  # type: ignore[attr-defined]
+            return dlg
+
+        def _on_manage_catalogs(self) -> None:
+            if self._busy:
+                return
+            dlg = self._build_catalogs_dialog()
+            dlg.exec()
 
         def _on_install_exiftool(self) -> None:
             if self._busy:
@@ -1545,9 +2069,12 @@ if _HAS_PYSIDE6:
 
             use_cache = True if force_rescan else self.cache_cb.isChecked()
             use_db = self.db_cb.isChecked()
+            self._last_use_db = use_db
             roots = [Path(r) for r in self.photo_roots]
             excludes = list(self.exclude_folders)
+            extra_catalogs = list(self.custom_catalogs)
             aliases_path = get_aliases_path(self.project_root)
+            user_aliases_path = get_user_aliases_path(self.project_root)
             template_path = get_template_path(self.project_root)
             out_dir = get_output_dir(self.project_root)
             out_path = out_dir / make_output_filename(roots)
@@ -1557,12 +2084,13 @@ if _HAS_PYSIDE6:
             self.progress_bar.setRange(0, 0)
             self.status_label.setText(t(lang_snapshot, "gui_stage_walk"))
             self.stats_frame.setVisible(False)
+            self.diag_frame.setVisible(False)
             self.summary_box.clear()
             self.summary_box.setVisible(False)
 
             def _worker() -> None:
                 try:
-                    normalizer = GearNormalizer(aliases_path)
+                    normalizer = GearNormalizer(aliases_path, user_aliases_path)
                     dataset = scan_libraries(
                         photo_roots=roots,
                         exiftool_path=et,
@@ -1573,6 +2101,7 @@ if _HAS_PYSIDE6:
                         use_db=use_db,
                         lang=lang_snapshot,
                         progress_callback=self._bridge.scan_progress.emit,
+                        extra_catalogs=extra_catalogs,
                     )
                     built = build_html_report(dataset, template_path, out_path, default_lang=lang_snapshot)
                     self._bridge.scan_done.emit(dataset.get("health", {}), str(built))
@@ -1615,11 +2144,32 @@ if _HAS_PYSIDE6:
                 self.progress_bar.setRange(0, 0)
                 self.status_label.setText(t(self.lang, "gui_stage_db"))
 
+        def _refresh_diag_banner(self) -> None:
+            if not self._last_health:
+                self.diag_frame.setVisible(False)
+                return
+            diag_text, is_warn = format_scan_diagnostics(self._last_health, self._last_use_db, self.lang)
+            self.diag_label.setText(diag_text)
+            for widget in (self.diag_frame, self.diag_label):
+                if widget.property("warn") != is_warn:
+                    widget.setProperty("warn", is_warn)
+                    widget.style().unpolish(widget)
+                    widget.style().polish(widget)
+            avail_w = max(460, self.width() - 96)
+            needed_h = max(20, self.diag_label.heightForWidth(avail_w) + 4)
+            self.diag_label.setMinimumHeight(needed_h)
+            self.diag_frame.setMinimumHeight(needed_h + 16)
+            details = (self._last_health.get("lock_warnings") or []) + (self._last_health.get("db_warnings") or [])
+            self.diag_frame.setToolTip("\n".join(str(x) for x in details) if details else "")
+            self.diag_frame.setVisible(True)
+            self.diag_frame.updateGeometry()
+
         def _on_scan_done(self, health: dict[str, Any], out_str: str) -> None:
             out_path = Path(out_str)
             self.progress_bar.setRange(0, 100)
             self.progress_bar.setValue(100)
             self._last_report = out_path
+            self._last_health = dict(health)
             self._set_busy(False)
             self._refresh_last_report_state()
 
@@ -1633,6 +2183,7 @@ if _HAS_PYSIDE6:
             self._stat_cards[1][0].setText(f"{deduped:,}")
             self._stat_cards[2][0].setText(f"{pct:.1f}%")
             self.stats_frame.setVisible(True)
+            self._refresh_diag_banner()
             self.summary_box.setVisible(False)
             self.status_label.setText(f"{t(self.lang, 'gui_stage_done', out_path.name)} ({elapsed:.2f}s)")
             self.open_browser_fn(out_path)
@@ -1640,8 +2191,10 @@ if _HAS_PYSIDE6:
         def _on_scan_error(self, err_msg: str) -> None:
             self.progress_bar.setRange(0, 100)
             self.progress_bar.setValue(0)
+            self._last_health = None
             self._set_busy(False)
             self.stats_frame.setVisible(False)
+            self.diag_frame.setVisible(False)
             self.summary_box.setVisible(True)
             self.summary_box.setPlainText(err_msg)
             QtWidgets.QMessageBox.critical(self, t(self.lang, "gui_err_title"), err_msg)

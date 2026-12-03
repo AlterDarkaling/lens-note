@@ -108,6 +108,11 @@ def get_aliases_path(project_root: Optional[Path] = None) -> Path:
     return (get_resource_dir(project_root) / "gear_aliases.json").resolve()
 
 
+def get_user_aliases_path(project_root: Optional[Path] = None) -> Path:
+    """Return writable path to user-level gear alias overrides (user_aliases.json)."""
+    return (get_app_data_dir(project_root) / "user_aliases.json").resolve()
+
+
 def get_template_path(project_root: Optional[Path] = None) -> Path:
     """Return path to bundled report_template.html."""
     return (get_resource_dir(project_root) / "templates" / "report_template.html").resolve()

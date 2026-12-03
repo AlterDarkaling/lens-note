@@ -17,6 +17,7 @@ from src.app_paths import (
     get_config_path,
     get_output_dir,
     get_template_path,
+    get_user_aliases_path,
     get_user_tools_dir,
     is_frozen,
 )
@@ -62,6 +63,8 @@ def save_local_config(photo_roots: list[str], exclude_folders: list[str], lang: 
     }
     if existing.get("Theme"):
         payload["Theme"] = existing["Theme"]
+    if existing.get("CustomCatalogs"):
+        payload["CustomCatalogs"] = existing["CustomCatalogs"]
     cfg_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
@@ -88,6 +91,7 @@ def run_build(
     use_cache: bool = True,
     use_db: bool = True,
     auto_open: bool = True,
+    extra_catalogs: Optional[list[str]] = None,
 ) -> int:
     if not roots:
         print(t(lang, "no_roots_err"))
@@ -98,7 +102,11 @@ def run_build(
         print(t(lang, "et_missing_startup"))
         return 1
 
-    normalizer = GearNormalizer(get_aliases_path(PROJECT_ROOT))
+    if extra_catalogs is None:
+        raw_extra = load_local_config().get("CustomCatalogs") or []
+        extra_catalogs = [str(x) for x in raw_extra if str(x).strip()]
+
+    normalizer = GearNormalizer(get_aliases_path(PROJECT_ROOT), get_user_aliases_path(PROJECT_ROOT))
     dataset = scan_libraries(
         photo_roots=roots,
         exiftool_path=et,
@@ -109,6 +117,7 @@ def run_build(
         use_db=use_db,
         explicit_catalog=explicit_catalog,
         lang=lang,
+        extra_catalogs=extra_catalogs,
     )
 
     out = output_path if output_path else (get_output_dir(PROJECT_ROOT) / make_output_filename(roots))
