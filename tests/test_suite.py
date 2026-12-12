@@ -1494,5 +1494,177 @@ class TestPackagingSpec(unittest.TestCase):
             self.assertIn(token, wf_text)
 
 
+class TestGearSnapshotAndPaths(unittest.TestCase):
+    def test_gear_paths_respect_source_and_frozen_dirs(self) -> None:
+        from src.app_paths import get_gear_ledger_path, get_gear_snapshot_path, get_gear_template_path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "proj"
+            root.mkdir()
+            with mock.patch("src.app_paths.is_frozen", return_value=False):
+                self.assertEqual(get_gear_ledger_path(root), (root / "gear_ledger.json").resolve())
+                self.assertEqual(get_gear_snapshot_path(root), (root / "gear_usage_snapshot.json").resolve())
+                self.assertEqual(
+                    get_gear_template_path(root),
+                    (root / "templates" / "gear_report_template.html").resolve(),
+                )
+
+            bundle_dir = Path(tmp) / "bundle"
+            app_data_dir = Path(tmp) / "appdata"
+            with (
+                mock.patch("src.app_paths.is_frozen", return_value=True),
+                mock.patch("src.app_paths.get_app_data_dir", return_value=app_data_dir.resolve()),
+                mock.patch("src.app_paths.get_resource_dir", return_value=bundle_dir.resolve()),
+            ):
+                self.assertEqual(get_gear_ledger_path(), (app_data_dir / "gear_ledger.json").resolve())
+                self.assertEqual(get_gear_snapshot_path(), (app_data_dir / "gear_usage_snapshot.json").resolve())
+                self.assertEqual(
+                    get_gear_template_path(),
+                    (bundle_dir / "templates" / "gear_report_template.html").resolve(),
+                )
+
+    def test_aggregate_snapshot_tracks_raw_folded_and_skips_empty_unknown(self) -> None:
+        from src.exif_scanner import aggregate_gear_usage_snapshot
+
+        photos = [
+            {
+                "date": "2026-05-01",
+                "camera": "Sony A7M4",
+                "lens": "Sony FE 35mm f/1.4 GM",
+                "gear_type": "camera",
+                "rating": 5,
+                "pick": 0,
+                "burst_rep": 1,
+                "burst_rating": 5,
+                "burst_pick": 0,
+            },
+            {
+                "date": "2026-05-01",
+                "camera": "Sony A7M4",
+                "lens": "Sony FE 35mm f/1.4 GM",
+                "gear_type": "camera",
+                "rating": 0,
+                "pick": 0,
+                "burst_rep": 0,
+                "burst_rating": 5,
+                "burst_pick": 0,
+            },
+            {
+                "date": "2026-05-03",
+                "camera": "Unknown Camera",
+                "lens": "",
+                "gear_type": "camera",
+                "rating": 0,
+                "pick": 1,
+                "burst_rep": 1,
+                "burst_rating": 0,
+                "burst_pick": 1,
+            },
+        ]
+        snap = aggregate_gear_usage_snapshot(photos, scanned_roots=["D:/Photos/2026"], source_mode="scan")
+        self.assertEqual(snap["source_mode"], "scan")
+        self.assertEqual(snap["totals"]["raw"], {"shots": 3, "keepers": 2})
+        self.assertEqual(snap["totals"]["folded"], {"shots": 2, "keepers": 2})
+        self.assertIn("Sony A7M4", snap["cameras"])
+        self.assertNotIn("Unknown Camera", snap["cameras"])
+        self.assertIn("Sony FE 35mm f/1.4 GM", snap["lenses"])
+        self.assertNotIn("", snap["lenses"])
+        cam_stats = snap["cameras"]["Sony A7M4"]
+        self.assertEqual(cam_stats["raw_shots"], 2)
+        self.assertEqual(cam_stats["raw_keepers"], 1)
+        self.assertEqual(cam_stats["folded_shots"], 1)
+        self.assertEqual(cam_stats["folded_keepers"], 1)
+        self.assertEqual(cam_stats["first_date"], "2026-05-01")
+        self.assertEqual(cam_stats["last_date"], "2026-05-01")
+        self.assertEqual(cam_stats["active_days"], 1)
+
+    def test_bootstrap_from_cache_filters_roots_dedups_pairs_and_folds_bursts(self) -> None:
+        from src.exif_scanner import build_snapshot_from_exif_cache
+
+        normalizer = GearNormalizer(get_aliases_path(PROJECT_ROOT))
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            root1 = tmp_path / "2026"
+            root2 = tmp_path / "Archive"
+            (root1 / "Trip").mkdir(parents=True)
+            (root1 / "backups").mkdir(parents=True)
+            (root2 / "Old").mkdir(parents=True)
+            cache_file = tmp_path / "exif_cache.json"
+            base_meta = {
+                "mk": "SONY",
+                "md": "ILCE-7M4",
+                "lm": "FE 35mm F1.4 GM",
+                "li": "",
+                "ln": "",
+                "ls": "",
+                "fl": 35.0,
+                "fl35": 35.0,
+                "dt": "2026-06-01",
+                "hr": 10,
+                "sub": True,
+                "dm": "burst",
+                "bu": "",
+            }
+            entries = {
+                str((root1 / "Trip" / "DSC0001.JPG")).lower(): {
+                    "meta": {**base_meta, "ft": "JPEG", "ts": 100.0, "sq": 1, "rt": 5, "pk": 0}
+                },
+                str((root1 / "Trip" / "DSC0001.ARW")).lower(): {
+                    "meta": {**base_meta, "ft": "ARW", "ts": 100.0, "sq": 1, "rt": 0, "pk": 0}
+                },
+                str((root1 / "Trip" / "DSC0001.xmp")).lower(): {
+                    "meta": {**base_meta, "ft": "XMP", "ts": 100.0, "sq": 1, "rt": 0, "pk": 0}
+                },
+                str((root1 / "Trip" / "DSC0002.JPG")).lower(): {
+                    "meta": {**base_meta, "ft": "JPEG", "ts": 100.2, "sq": 2, "rt": 0, "pk": 0}
+                },
+                str((root1 / "backups" / "SKIP01.JPG")).lower(): {
+                    "meta": {**base_meta, "ft": "JPEG", "ts": 200.0, "sq": 1, "rt": 0, "pk": 0}
+                },
+                str((root2 / "Old" / "OUT01.JPG")).lower(): {
+                    "meta": {**base_meta, "ft": "JPEG", "ts": 300.0, "sq": 1, "rt": 0, "pk": 0}
+                },
+            }
+            cache_file.write_text(json.dumps({"entries": entries}), encoding="utf-8")
+
+            snap = build_snapshot_from_exif_cache(cache_file, normalizer, photo_roots=[root1])
+            self.assertIsNotNone(snap)
+            assert snap is not None
+            self.assertEqual(snap["source_mode"], "cache_fallback")
+            self.assertEqual(snap["totals"]["raw"], {"shots": 2, "keepers": 1})
+            self.assertEqual(snap["totals"]["folded"], {"shots": 1, "keepers": 1})
+            self.assertIn("Sony α7 IV", snap["cameras"])
+            self.assertEqual(snap["cameras"]["Sony α7 IV"]["raw_shots"], 2)
+            self.assertEqual(snap["cameras"]["Sony α7 IV"]["folded_shots"], 1)
+
+    def test_cli_snapshot_guard_protects_existing_snapshot_on_adhoc_root(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            snap_path = tmp_path / "gear_usage_snapshot.json"
+            r25 = tmp_path / "2025"
+            r26 = tmp_path / "2026"
+            trip = tmp_path / "Trip"
+            for p in (r25, r26, trip):
+                p.mkdir()
+
+            # Missing snapshot -> should write even on ad-hoc folder
+            self.assertTrue(
+                lens_note.should_update_gear_snapshot([trip], [str(r25), str(r26)], snap_path, force_update=False)
+            )
+            snap_path.write_text("{}", encoding="utf-8")
+            # Existing snapshot + ad-hoc root mismatch -> protect snapshot
+            self.assertFalse(
+                lens_note.should_update_gear_snapshot([trip], [str(r25), str(r26)], snap_path, force_update=False)
+            )
+            # Explicit force_update=True -> allow update
+            self.assertTrue(
+                lens_note.should_update_gear_snapshot([trip], [str(r25), str(r26)], snap_path, force_update=True)
+            )
+            # Matching config PhotoRoots -> allow update
+            self.assertTrue(
+                lens_note.should_update_gear_snapshot([r25, r26], [str(r25), str(r26)], snap_path, force_update=False)
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

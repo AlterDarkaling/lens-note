@@ -1008,3 +1008,238 @@ def scan_libraries(
             "elapsed_sec": round(elapsed, 2),
         },
     }
+
+
+def _update_gear_bucket(
+    buckets: dict[str, dict[str, Any]],
+    date_sets: dict[str, set[str]],
+    name: str,
+    gear_type: str,
+    date_str: str,
+    is_raw_keeper: bool,
+    is_rep: bool,
+    is_folded_keeper: bool,
+) -> None:
+    if name not in buckets:
+        buckets[name] = {
+            "gear_type": gear_type or "camera",
+            "raw_shots": 0,
+            "raw_keepers": 0,
+            "folded_shots": 0,
+            "folded_keepers": 0,
+            "first_date": date_str,
+            "last_date": date_str,
+            "active_days": 0,
+        }
+        date_sets[name] = set()
+    entry = buckets[name]
+    entry["raw_shots"] += 1
+    if is_raw_keeper:
+        entry["raw_keepers"] += 1
+    if is_rep:
+        entry["folded_shots"] += 1
+        if is_folded_keeper:
+            entry["folded_keepers"] += 1
+    if date_str:
+        date_sets[name].add(date_str)
+        if not entry["first_date"] or date_str < entry["first_date"]:
+            entry["first_date"] = date_str
+        if not entry["last_date"] or date_str > entry["last_date"]:
+            entry["last_date"] = date_str
+
+
+def aggregate_gear_usage_snapshot(
+    photos: list[dict[str, Any]],
+    scanned_roots: list[str],
+    source_mode: str = "scan",
+) -> dict[str, Any]:
+    """Aggregate normalized camera and lens shot/keeper metrics from scanned photos."""
+    raw_shots = 0
+    raw_keepers = 0
+    folded_shots = 0
+    folded_keepers = 0
+    cameras: dict[str, dict[str, Any]] = {}
+    cam_dates: dict[str, set[str]] = {}
+    lenses: dict[str, dict[str, Any]] = {}
+    lens_dates: dict[str, set[str]] = {}
+
+    for p in photos:
+        raw_shots += 1
+        is_raw_keeper = int(p.get("rating", 0)) >= 1 or int(p.get("pick", 0)) == 1
+        if is_raw_keeper:
+            raw_keepers += 1
+        is_rep = int(p.get("burst_rep", 1)) == 1
+        is_folded_keeper = int(p.get("burst_rating", p.get("rating", 0))) >= 1 or int(
+            p.get("burst_pick", p.get("pick", 0))
+        ) == 1
+        if is_rep:
+            folded_shots += 1
+            if is_folded_keeper:
+                folded_keepers += 1
+
+        cam_name = str(p.get("camera") or "").strip()
+        lens_name = str(p.get("lens") or "").strip()
+        gear_type = str(p.get("gear_type") or "camera")
+        date_str = str(p.get("date") or "").strip()
+
+        if cam_name and cam_name != "Unknown Camera":
+            _update_gear_bucket(
+                cameras, cam_dates, cam_name, gear_type, date_str, is_raw_keeper, is_rep, is_folded_keeper
+            )
+        if lens_name:
+            _update_gear_bucket(
+                lenses, lens_dates, lens_name, gear_type, date_str, is_raw_keeper, is_rep, is_folded_keeper
+            )
+
+    for name, dates in cam_dates.items():
+        cameras[name]["active_days"] = len(dates)
+    for name, dates in lens_dates.items():
+        lenses[name]["active_days"] = len(dates)
+
+    return {
+        "version": 1,
+        "scanned_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "roots": [str(r) for r in scanned_roots],
+        "source_mode": source_mode,
+        "totals": {
+            "raw": {"shots": raw_shots, "keepers": raw_keepers},
+            "folded": {"shots": folded_shots, "keepers": folded_keepers},
+        },
+        "cameras": cameras,
+        "lenses": lenses,
+    }
+
+
+def build_snapshot_from_exif_cache(
+    cache_path: Path,
+    normalizer: GearNormalizer,
+    photo_roots: Optional[list[Path]] = None,
+    exclude_folders: Optional[list[str]] = None,
+) -> Optional[dict[str, Any]]:
+    """Build baseline gear usage snapshot from exif_cache.json applying identical root/exclude/dedup/burst rules."""
+    cp = Path(cache_path)
+    if not cp.is_file():
+        return None
+    try:
+        loaded = json.loads(cp.read_text(encoding="utf-8"))
+        entries = loaded.get("entries", {}) if isinstance(loaded, dict) else {}
+    except Exception:
+        return None
+    if not isinstance(entries, dict) or not entries:
+        return None
+
+    norm_roots: list[str] = []
+    for r in photo_roots or []:
+        rs = os.path.normpath(str(Path(r).resolve())).rstrip("\\/").lower()
+        if rs and rs not in norm_roots:
+            norm_roots.append(rs)
+
+    exclude_set = set(DEFAULT_EXCLUDE_DIRS)
+    for item in exclude_folders or []:
+        cleaned = str(item).strip().lower()
+        if cleaned:
+            exclude_set.add(cleaned)
+
+    groups: dict[tuple[str, str], list[tuple[str, str, dict[str, Any]]]] = {}
+    for raw_path, rec in entries.items():
+        if not isinstance(rec, dict):
+            continue
+        meta = rec.get("meta")
+        if not isinstance(meta, dict):
+            continue
+        ft = str(meta.get("ft") or "").upper()
+        if ft == "XMP":
+            continue
+        norm_file = os.path.normpath(str(raw_path)).lower()
+        p_obj = Path(norm_file)
+        ext = p_obj.suffix.lower()
+        if ext not in IMAGE_EXTS:
+            continue
+
+        matched_root = ""
+        if norm_roots:
+            for r_prefix in norm_roots:
+                if norm_file == r_prefix or norm_file.startswith(r_prefix + os.sep):
+                    matched_root = r_prefix
+                    break
+            if not matched_root:
+                continue
+
+        dir_norm = os.path.normpath(str(p_obj.parent)).rstrip("\\/").lower()
+        rel_parts: tuple[str, ...]
+        if matched_root:
+            rel_str = os.path.relpath(dir_norm, matched_root)
+            rel_parts = tuple(part for part in Path(rel_str).parts if part not in (".", ""))
+        else:
+            rel_parts = p_obj.parent.parts
+
+        if any(_should_exclude_dir(part, exclude_set) for part in rel_parts if part and part != os.sep):
+            continue
+
+        top_sub, _ = _resolve_outing_parts(rel_parts)
+        stem = _logical_stem(p_obj.name)
+        groups.setdefault((dir_norm, stem), []).append((ext, top_sub or p_obj.parent.name, meta))
+
+    if not groups:
+        return None
+
+    photos: list[dict[str, Any]] = []
+    for (dir_norm, stem), items in groups.items():
+        items.sort(key=lambda x: (0 if x[0] in RENDERED_EXTS else 1, x[0]))
+
+        def _fstr(field: str) -> str:
+            for _, _, m in items:
+                if m.get(field):
+                    return str(m[field])
+            return ""
+
+        def _fnum(field: str) -> Any:
+            for _, _, m in items:
+                if m.get(field) is not None:
+                    return m[field]
+            return None
+
+        make = _fstr("mk")
+        model = _fstr("md")
+        cam_name, gear_type, crop_factor = normalizer.normalize_camera(make, model)
+        lens_name = normalizer.normalize_lens(
+            _fstr("lm"),
+            _fstr("li"),
+            _fstr("ln"),
+            _fstr("ls"),
+            gear_type=gear_type,
+            camera_name=cam_name,
+        )
+        fl_35, fl_phys = normalizer.compute_focal_lengths(_fnum("fl"), _fnum("fl35"), crop_factor)
+        best_rating, best_pick = 0, 0
+        for _, _, m in items:
+            best_rating, best_pick = merge_rating_pair(
+                (best_rating, best_pick),
+                int(m.get("rt") or 0),
+                int(m.get("pk") or 0),
+            )
+        date_str = _fstr("dt") or "1970-01-01"
+        photos.append(
+            {
+                "date": date_str,
+                "hour": int(_fnum("hr") if _fnum("hr") is not None else 12),
+                "ts": _fnum("ts"),
+                "has_sub": int(_fnum("sub") or 0),
+                "stem": stem,
+                "drive_mode": _fstr("dm"),
+                "seq": int(_fnum("sq") or 0),
+                "burst_uuid": _fstr("bu"),
+                "outing": items[0][1] or Path(dir_norm).name,
+                "camera": cam_name,
+                "lens": lens_name,
+                "gear_type": gear_type,
+                "fl35": fl_35,
+                "fl_phys": fl_phys,
+                "rating": best_rating,
+                "pick": best_pick,
+            }
+        )
+
+    _apply_burst_folding(photos)
+    roots_out = [str(Path(r).resolve()) for r in (photo_roots or [])]
+    return aggregate_gear_usage_snapshot(photos, scanned_roots=roots_out, source_mode="cache_fallback")

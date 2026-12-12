@@ -116,3 +116,18 @@ def get_user_aliases_path(project_root: Optional[Path] = None) -> Path:
 def get_template_path(project_root: Optional[Path] = None) -> Path:
     """Return path to bundled report_template.html."""
     return (get_resource_dir(project_root) / "templates" / "report_template.html").resolve()
+
+
+def get_gear_template_path(project_root: Optional[Path] = None) -> Path:
+    """Return path to bundled gear_report_template.html."""
+    return (get_resource_dir(project_root) / "templates" / "gear_report_template.html").resolve()
+
+
+def get_gear_ledger_path(project_root: Optional[Path] = None) -> Path:
+    """Return writable path to user gear asset ledger (gear_ledger.json)."""
+    return (get_app_data_dir(project_root) / "gear_ledger.json").resolve()
+
+
+def get_gear_snapshot_path(project_root: Optional[Path] = None) -> Path:
+    """Return writable path to aggregated gear usage snapshot (gear_usage_snapshot.json)."""
+    return (get_app_data_dir(project_root) / "gear_usage_snapshot.json").resolve()

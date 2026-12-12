@@ -15,13 +15,14 @@ from src.app_paths import (
     get_aliases_path,
     get_cache_path,
     get_config_path,
+    get_gear_snapshot_path,
     get_output_dir,
     get_template_path,
     get_user_aliases_path,
     get_user_tools_dir,
     is_frozen,
 )
-from src.exif_scanner import DEFAULT_EXCLUDE_DIRS, scan_libraries
+from src.exif_scanner import DEFAULT_EXCLUDE_DIRS, aggregate_gear_usage_snapshot, scan_libraries
 from src.exiftool_setup import _subprocess_run_kwargs, install_exiftool, resolve_exiftool
 from src.gear_normalizer import GearNormalizer
 from src.gui_qt import launch_qt_gui
@@ -81,6 +82,23 @@ def open_in_browser(html_path: Path) -> None:
         webbrowser.open(uri)
 
 
+def should_update_gear_snapshot(
+    scanned_roots: list[Path],
+    config_roots: list[str],
+    snapshot_path: Path,
+    force_update: bool = False,
+) -> bool:
+    """Protect existing library-wide gear snapshot from ad-hoc sub-folder CLI scans."""
+    if force_update or not Path(snapshot_path).is_file():
+        return True
+    cleaned_cfg = [str(r).strip() for r in (config_roots or []) if str(r).strip()]
+    if not cleaned_cfg:
+        return True
+    scanned_set = {os.path.normpath(str(Path(r).resolve())).lower() for r in scanned_roots}
+    config_set = {os.path.normpath(str(Path(r).resolve())).lower() for r in cleaned_cfg}
+    return bool(scanned_set) and scanned_set == config_set
+
+
 def run_build(
     roots: list[Path],
     lang: str,
@@ -92,6 +110,7 @@ def run_build(
     use_db: bool = True,
     auto_open: bool = True,
     extra_catalogs: Optional[list[str]] = None,
+    update_gear_snapshot: Optional[bool] = None,
 ) -> int:
     if not roots:
         print(t(lang, "no_roots_err"))
@@ -122,6 +141,12 @@ def run_build(
 
     out = output_path if output_path else (get_output_dir(PROJECT_ROOT) / make_output_filename(roots))
     built = build_html_report(dataset, get_template_path(PROJECT_ROOT), out, default_lang=lang)
+    snap_path = get_gear_snapshot_path(PROJECT_ROOT)
+    cfg_roots = [str(x) for x in (load_local_config().get("PhotoRoots") or [])]
+    if should_update_gear_snapshot(roots, cfg_roots, snap_path, force_update=bool(update_gear_snapshot)):
+        snap = aggregate_gear_usage_snapshot(dataset.get("photos", []), [str(r.resolve()) for r in roots])
+        snap_path.parent.mkdir(parents=True, exist_ok=True)
+        snap_path.write_text(json.dumps(snap, ensure_ascii=False, indent=2), encoding="utf-8")
     print(t(lang, "build_done", str(built)))
     if auto_open:
         print(t(lang, "opening_browser"))
@@ -298,6 +323,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--no-cache", action="store_true", help="Ignore incremental EXIF cache")
     parser.add_argument("--no-db", action="store_true", help="Skip reading photo software databases")
     parser.add_argument("--no-open", action="store_true", help="Do not open generated HTML in browser")
+    parser.add_argument("--update-gear-snapshot", action="store_true", help="Update gear asset usage snapshot even for custom roots")
     parser.add_argument("--install-exiftool", action="store_true", help="Download and install ExifTool into tools/")
     parser.add_argument("--gui", action="store_true", help="Launch PySide6 desktop GUI")
     parser.add_argument("--cli", action="store_true", help="Launch interactive terminal menu")
@@ -352,6 +378,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             use_cache=not args.no_cache,
             use_db=not args.no_db,
             auto_open=not args.no_open,
+            update_gear_snapshot=args.update_gear_snapshot,
         )
 
     try:
