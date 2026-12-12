@@ -1363,6 +1363,40 @@ class TestGuiHelpers(unittest.TestCase):
             win.close()
             app.processEvents()
 
+    def test_main_window_switches_to_gear_ledger_page_and_propagates_theme_lang(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+        from src.gui_qt import LensNoteMainWindow
+
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            win = LensNoteMainWindow(
+                initial_roots=[],
+                project_root=td,
+                config_loader=lambda: {"PhotoRoots": [], "ExcludeFolders": [], "Lang": "zh"},
+                config_saver=lambda *_: None,
+            )
+            self.assertEqual(win.main_stack.currentIndex(), 0)
+            win.nav_ledger_btn.click()
+            app.processEvents()
+            self.assertEqual(win.main_stack.currentIndex(), 1)
+            self.assertTrue(win.nav_ledger_btn.isChecked())
+
+            win.toggle_language()
+            app.processEvents()
+            self.assertEqual(win.ledger_page.lang, "en")
+
+            win.set_theme("bw_light")
+            app.processEvents()
+            self.assertEqual(win.ledger_page._active_palette.get("key"), "bw_light")
+
+            win.nav_scan_btn.click()
+            app.processEvents()
+            self.assertEqual(win.main_stack.currentIndex(), 0)
+            win.close()
+            app.processEvents()
+
 
 class TestEntrypointAndSmoke(unittest.TestCase):
     def test_ensure_stdio_handles_none_streams(self):

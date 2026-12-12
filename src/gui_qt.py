@@ -19,13 +19,15 @@ from .app_paths import (
     get_aliases_path,
     get_cache_path,
     get_config_path,
+    get_gear_snapshot_path,
     get_output_dir,
     get_template_path,
     get_user_aliases_path,
     get_user_tools_dir,
 )
-from .exif_scanner import scan_libraries
+from .exif_scanner import aggregate_gear_usage_snapshot, scan_libraries
 from .exiftool_setup import install_exiftool, resolve_exiftool
+from .gear_ledger import save_gear_snapshot
 from .gear_normalizer import GearNormalizer
 from .i18n import detect_default_lang, t
 from .report_builder import build_html_report, make_output_filename
@@ -561,6 +563,43 @@ QPushButton#HeaderPillBtn:hover {{
     border-color: {p['accent']};
     color: {p['text']};
 }}
+QPushButton#NavPillBtn {{
+    background-color: transparent;
+    border: 1px solid {p['card_border']};
+    border-radius: 9px;
+    padding: 5px 14px;
+    font-size: 12px;
+    color: {p['text_soft']};
+}}
+QPushButton#NavPillBtn:hover {{
+    background-color: {p['btn_hover']};
+    color: {p['text']};
+}}
+QPushButton#NavPillBtn:checked {{
+    background-color: {p['pill_bg']};
+    border-color: {p['accent']};
+    color: {p['accent']};
+    font-weight: 700;
+}}
+QComboBox {{
+    background-color: {p['surface_alt']};
+    border: 1px solid {p['card_border']};
+    border-radius: 7px;
+    padding: 4px 10px;
+    color: {p['text']};
+    font-size: 12px;
+}}
+QComboBox::drop-down {{
+    border: none;
+    width: 18px;
+}}
+QComboBox QAbstractItemView {{
+    background-color: {p['card']};
+    color: {p['text']};
+    border: 1px solid {p['card_border']};
+    selection-background-color: {p['accent']};
+    selection-color: {p['accent_text']};
+}}
 QPushButton#HeaderPillBtn::menu-indicator,
 QPushButton#HistoryMenuBtn::menu-indicator {{
     image: none;
@@ -954,6 +993,7 @@ except ImportError:
 
 
 if _HAS_PYSIDE6:
+    from .gui_ledger_panel import GearLedgerPage
 
     def _draw_aperture_pixmap(size: int = 64, palette: Optional[dict[str, Any]] = None) -> QtGui.QPixmap:
         pal = palette or THEMES["bw_dark"]
@@ -1207,8 +1247,8 @@ if _HAS_PYSIDE6:
             self._bridge.install_done.connect(self._on_install_done)
 
             self.setAcceptDrops(True)
-            self.setMinimumSize(680, 640)
-            self.resize(700, 680)
+            self.setMinimumSize(760, 660)
+            self.resize(840, 700)
             self._build_ui()
             self._connect_system_theme_signal()
             self._apply_theme()
@@ -1287,7 +1327,16 @@ if _HAS_PYSIDE6:
             self.db_cb.set_palette(pal)
             for row_w in self._row_widgets:
                 row_w.set_palette(pal)
+            if hasattr(self, "ledger_page"):
+                self.ledger_page.apply_theme(pal)
             _apply_windows_titlebar_theme(int(self.winId()), pal)
+
+        def _switch_page(self, idx: int) -> None:
+            self.main_stack.setCurrentIndex(idx)
+            self.nav_scan_btn.setChecked(idx == 0)
+            self.nav_ledger_btn.setChecked(idx == 1)
+            if idx == 1:
+                self.ledger_page.refresh_from_disk()
 
         def _build_ui(self) -> None:
             central = QtWidgets.QWidget(self)
@@ -1367,6 +1416,38 @@ if _HAS_PYSIDE6:
             header.addLayout(pills_col, 0)
             root_layout.addLayout(header)
 
+            # Top Navigation Switcher (Scan & Report | Gear Ledger)
+            nav_row = QtWidgets.QHBoxLayout()
+            nav_row.setSpacing(8)
+            self.nav_scan_btn = QtWidgets.QPushButton(self)
+            self.nav_scan_btn.setObjectName("NavPillBtn")
+            self.nav_scan_btn.setCheckable(True)
+            self.nav_scan_btn.setChecked(True)
+            self.nav_scan_btn.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+            self.nav_scan_btn.clicked.connect(lambda: self._switch_page(0))
+
+            self.nav_ledger_btn = QtWidgets.QPushButton(self)
+            self.nav_ledger_btn.setObjectName("NavPillBtn")
+            self.nav_ledger_btn.setCheckable(True)
+            self.nav_ledger_btn.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+            self.nav_ledger_btn.clicked.connect(lambda: self._switch_page(1))
+
+            nav_group = QtWidgets.QButtonGroup(self)
+            nav_group.setExclusive(True)
+            nav_group.addButton(self.nav_scan_btn, 0)
+            nav_group.addButton(self.nav_ledger_btn, 1)
+
+            nav_row.addWidget(self.nav_scan_btn)
+            nav_row.addWidget(self.nav_ledger_btn)
+            nav_row.addStretch(1)
+            root_layout.addLayout(nav_row)
+
+            self.main_stack = QtWidgets.QStackedWidget(self)
+            scan_page = QtWidgets.QWidget(self)
+            scan_layout = QtWidgets.QVBoxLayout(scan_page)
+            scan_layout.setContentsMargins(0, 0, 0, 0)
+            scan_layout.setSpacing(12)
+
             # Card 1: Photo Folders + Drag & Drop Area
             folders_card = QtWidgets.QFrame()
             folders_card.setObjectName("Card")
@@ -1441,7 +1522,7 @@ if _HAS_PYSIDE6:
 
             self.drop_frame.setMinimumHeight(124)
             fc_lay.addWidget(self.drop_frame, 1)
-            root_layout.addWidget(folders_card, 1)
+            scan_layout.addWidget(folders_card, 1)
 
             # Card 2: Preferences (Excludes + Custom Toggle Switches)
             prefs_card = QtWidgets.QFrame()
@@ -1481,7 +1562,7 @@ if _HAS_PYSIDE6:
             opts_row.addWidget(self.catalog_btn)
             opts_row.addWidget(self.alias_btn)
             pr_lay.addLayout(opts_row)
-            root_layout.addWidget(prefs_card)
+            scan_layout.addWidget(prefs_card)
 
             # Card 3: Progress + Collapsible Results/Logs + Action Buttons
             act_card = QtWidgets.QFrame()
@@ -1582,7 +1663,16 @@ if _HAS_PYSIDE6:
             btn_row.addWidget(self.history_btn)
             act_lay.addLayout(btn_row)
 
-            root_layout.addWidget(act_card)
+            scan_layout.addWidget(act_card)
+            self.ledger_page = GearLedgerPage(
+                project_root=self.project_root,
+                open_browser_fn=self.open_browser_fn,
+                lang=self.lang,
+                parent=self,
+            )
+            self.main_stack.addWidget(scan_page)
+            self.main_stack.addWidget(self.ledger_page)
+            root_layout.addWidget(self.main_stack, 1)
 
         def _refresh_theme_menu_labels(self) -> None:
             for tkey, act in self._theme_actions.items():
@@ -1595,6 +1685,8 @@ if _HAS_PYSIDE6:
             self.setWindowTitle(t(self.lang, "gui_win_title"))
             self.title_label.setText(t(self.lang, "gui_win_title"))
             self.subtitle_label.setText(t(self.lang, "gui_subtitle"))
+            self.nav_scan_btn.setText(t(self.lang, "gui_nav_scan"))
+            self.nav_ledger_btn.setText(t(self.lang, "gui_nav_ledger"))
             self.lang_btn.setText(t(self.lang, "gui_lang_btn"))
             self._refresh_theme_menu_labels()
             self.folders_title.setText(t(self.lang, "gui_folders_title"))
@@ -1624,6 +1716,8 @@ if _HAS_PYSIDE6:
                 self.status_label.setText(t(self.lang, "gui_status_idle"))
             self._refresh_diag_banner()
             self._refresh_exiftool_status()
+            if hasattr(self, "ledger_page"):
+                self.ledger_page.apply_language(self.lang)
 
         def toggle_language(self) -> None:
             if self._busy:
@@ -2078,6 +2172,7 @@ if _HAS_PYSIDE6:
             template_path = get_template_path(self.project_root)
             out_dir = get_output_dir(self.project_root)
             out_path = out_dir / make_output_filename(roots)
+            snap_path = get_gear_snapshot_path(self.project_root)
             lang_snapshot = self.lang
 
             self._set_busy(True)
@@ -2104,6 +2199,12 @@ if _HAS_PYSIDE6:
                         extra_catalogs=extra_catalogs,
                     )
                     built = build_html_report(dataset, template_path, out_path, default_lang=lang_snapshot)
+                    snap = aggregate_gear_usage_snapshot(
+                        dataset.get("photos", []),
+                        [str(r.resolve()) for r in roots],
+                        source_mode="scan",
+                    )
+                    save_gear_snapshot(snap_path, snap)
                     self._bridge.scan_done.emit(dataset.get("health", {}), str(built))
                 except Exception as exc:
                     self._bridge.scan_error.emit(str(exc))
@@ -2186,6 +2287,8 @@ if _HAS_PYSIDE6:
             self._refresh_diag_banner()
             self.summary_box.setVisible(False)
             self.status_label.setText(f"{t(self.lang, 'gui_stage_done', out_path.name)} ({elapsed:.2f}s)")
+            if hasattr(self, "ledger_page"):
+                self.ledger_page.refresh_from_disk()
             self.open_browser_fn(out_path)
 
         def _on_scan_error(self, err_msg: str) -> None:
