@@ -27,7 +27,7 @@ from .app_paths import (
 )
 from .exif_scanner import aggregate_gear_usage_snapshot, scan_libraries
 from .exiftool_setup import install_exiftool, resolve_exiftool
-from .gear_ledger import save_gear_snapshot
+from .gear_ledger import load_gear_snapshot, save_gear_snapshot
 from .gear_normalizer import GearNormalizer
 from .i18n import detect_default_lang, t
 from .report_builder import build_html_report, make_output_filename
@@ -2288,7 +2288,12 @@ if _HAS_PYSIDE6:
             self.summary_box.setVisible(False)
             self.status_label.setText(f"{t(self.lang, 'gui_stage_done', out_path.name)} ({elapsed:.2f}s)")
             if hasattr(self, "ledger_page"):
-                self.ledger_page.refresh_from_disk()
+                norm = GearNormalizer(get_aliases_path(self.project_root), get_user_aliases_path(self.project_root))
+                snap = load_gear_snapshot(get_gear_snapshot_path(self.project_root))
+                if snap is not None:
+                    self.ledger_page.on_scan_snapshot_updated(snap, norm)
+                else:
+                    self.ledger_page.refresh_from_disk(norm)
             self.open_browser_fn(out_path)
 
         def _on_scan_error(self, err_msg: str) -> None:

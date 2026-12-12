@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import uuid
 from datetime import date, datetime
 from pathlib import Path
@@ -31,17 +32,20 @@ def _clean_price(val: Any) -> Optional[float]:
         return None
     try:
         num = float(val)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
-    if num < 0.0:
+    if not math.isfinite(num) or num < 0.0:
         return None
     return round(num, 2)
 
 
 def _clean_nonneg_int(val: Any) -> int:
     try:
-        n = int(float(val))
-    except (TypeError, ValueError):
+        f = float(val)
+        if not math.isfinite(f):
+            return 0
+        n = int(f)
+    except (TypeError, ValueError, OverflowError):
         return 0
     return max(0, n)
 
@@ -174,6 +178,53 @@ def _resolve_alias_target(normalizer: GearNormalizer, source: str, exif_key: str
         cand = normalizer.normalize_lens(exif_key, "", "", "")
         return cand or None
     return None
+
+
+def normalize_snapshot_aliases(
+    snapshot: Optional[dict[str, Any]],
+    normalizer: Optional[GearNormalizer] = None,
+) -> Optional[dict[str, Any]]:
+    """Return snapshot copy with camera/lens buckets merged under current GearNormalizer aliases."""
+    if not snapshot or normalizer is None:
+        return snapshot
+    out = copy.deepcopy(snapshot)
+
+    def _merge_bucket(bucket: dict[str, Any], source: str, skip_names: set[str]) -> dict[str, Any]:
+        merged: dict[str, dict[str, Any]] = {}
+        for raw_key, stats in bucket.items():
+            if not isinstance(stats, dict):
+                continue
+            target = _resolve_alias_target(normalizer, source, str(raw_key or "").strip()) or str(raw_key or "").strip()
+            if not target or target in skip_names:
+                continue
+            if target not in merged:
+                merged[target] = {
+                    "gear_type": str(stats.get("gear_type") or "camera"),
+                    "raw_shots": 0,
+                    "raw_keepers": 0,
+                    "folded_shots": 0,
+                    "folded_keepers": 0,
+                    "first_date": str(stats.get("first_date") or ""),
+                    "last_date": str(stats.get("last_date") or ""),
+                    "active_days": 0,
+                }
+            dst = merged[target]
+            dst["raw_shots"] += int(stats.get("raw_shots", 0))
+            dst["raw_keepers"] += int(stats.get("raw_keepers", 0))
+            dst["folded_shots"] += int(stats.get("folded_shots", 0))
+            dst["folded_keepers"] += int(stats.get("folded_keepers", 0))
+            dst["active_days"] = max(dst["active_days"], int(stats.get("active_days", 0)))
+            fd = str(stats.get("first_date") or "")
+            ld = str(stats.get("last_date") or "")
+            if fd and (not dst["first_date"] or fd < dst["first_date"]):
+                dst["first_date"] = fd
+            if ld and (not dst["last_date"] or ld > dst["last_date"]):
+                dst["last_date"] = ld
+        return merged
+
+    out["cameras"] = _merge_bucket(out.get("cameras") or {}, "exif_camera", {"Unknown Camera"})
+    out["lenses"] = _merge_bucket(out.get("lenses") or {}, "exif_lens", set())
+    return out
 
 
 def sync_snapshot_to_ledger(
@@ -431,6 +482,9 @@ def evaluate_ledger_portfolio(
     owned_current_sum = 0.0
     sold_purchase_sum = 0.0
     sold_recovered_sum = 0.0
+    sold_paired_purchase_sum = 0.0
+    sold_paired_recovered_sum = 0.0
+    sold_paired_count = 0
     total_purchase_sum = 0.0
     paired_purchase_sum = 0.0
     paired_valuation_sum = 0.0
@@ -467,6 +521,10 @@ def evaluate_ledger_portfolio(
                 sold_purchase_sum += p
             if v is not None:
                 sold_recovered_sum += v
+            if p is not None and v is not None:
+                sold_paired_purchase_sum += p
+                sold_paired_recovered_sum += v
+                sold_paired_count += 1
 
         if p is not None:
             total_purchase_sum += p
@@ -514,7 +572,7 @@ def evaluate_ledger_portfolio(
             "owned_current_sum": round(owned_current_sum, 2),
             "sold_purchase_sum": round(sold_purchase_sum, 2),
             "sold_recovered_sum": round(sold_recovered_sum, 2),
-            "realized_loss": round(sold_purchase_sum - sold_recovered_sum, 2),
+            "realized_loss": round(sold_paired_purchase_sum - sold_paired_recovered_sum, 2) if sold_paired_count > 0 else None,
             "paired_purchase_sum": round(paired_purchase_sum, 2),
             "paired_valuation_sum": round(paired_valuation_sum, 2),
             "paired_net_dep": round(paired_net_dep, 2),
@@ -564,11 +622,13 @@ def build_gear_report_html(
     default_lang: str = "zh",
     mode: str = "folded",
     as_of_date: Optional[date] = None,
+    normalizer: Optional[GearNormalizer] = None,
 ) -> Path:
     """Build standalone offline HTML Gear Asset & Cost Estimator report."""
     ref_date = as_of_date or date.today()
-    folded_eval = evaluate_ledger_portfolio(ledger, snapshot, mode="folded", as_of_date=ref_date)
-    raw_eval = evaluate_ledger_portfolio(ledger, snapshot, mode="raw", as_of_date=ref_date)
+    eff_snap = normalize_snapshot_aliases(snapshot, normalizer) if normalizer is not None else snapshot
+    folded_eval = evaluate_ledger_portfolio(ledger, eff_snap, mode="folded", as_of_date=ref_date)
+    raw_eval = evaluate_ledger_portfolio(ledger, eff_snap, mode="raw", as_of_date=ref_date)
     raw_by_id = {it["id"]: it for it in raw_eval["items"]}
 
     packed_items: list[dict[str, Any]] = []
@@ -592,12 +652,12 @@ def build_gear_report_html(
             }
         )
 
-    totals_node = (snapshot or {}).get("totals") or {}
+    totals_node = (eff_snap or {}).get("totals") or {}
     payload = {
         "currency": str(ledger.get("currency") or "¥").strip() or "¥",
         "default_mode": "raw" if mode == "raw" else "folded",
-        "scanned_at": str((snapshot or {}).get("scanned_at") or ""),
-        "source_mode": str((snapshot or {}).get("source_mode") or ""),
+        "scanned_at": str((eff_snap or {}).get("scanned_at") or ""),
+        "source_mode": str((eff_snap or {}).get("source_mode") or ""),
         "totals": {
             "folded": totals_node.get("folded") or {"shots": 0, "keepers": 0},
             "raw": totals_node.get("raw") or {"shots": 0, "keepers": 0},

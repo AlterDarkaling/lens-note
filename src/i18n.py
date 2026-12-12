@@ -201,6 +201,7 @@ MESSAGES = {
         "dlg_asset_save": "保存",
         "dlg_asset_cancel": "取消",
         "dlg_asset_invalid_date": "日期格式需为 YYYY-MM-DD（可留空），请检查：{0}",
+        "dlg_asset_invalid_num": "请输入有效的非负数字（可留空），请检查：{0}",
     },
     "en": {
         "app_title": "=========== lens-note · Photo Recap ===========",
@@ -399,6 +400,7 @@ MESSAGES = {
         "dlg_asset_save": "Save",
         "dlg_asset_cancel": "Cancel",
         "dlg_asset_invalid_date": "Invalid date format (expected YYYY-MM-DD or blank): {0}",
+        "dlg_asset_invalid_num": "Please enter a valid non-negative number (or leave blank): {0}",
     },
 }
 

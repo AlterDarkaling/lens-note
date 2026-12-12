@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -28,6 +29,7 @@ from .gear_ledger import (
     ignore_exif_item,
     load_gear_ledger,
     load_gear_snapshot,
+    normalize_snapshot_aliases,
     restore_ignored_exif_keys,
     save_gear_ledger,
     sync_snapshot_to_ledger,
@@ -54,8 +56,23 @@ def _parse_optional_price(text: str) -> Optional[float]:
         return None
     try:
         v = float(s)
-        return round(v, 2) if v >= 0.0 else None
-    except ValueError:
+        if not math.isfinite(v) or v < 0.0:
+            return None
+        return round(v, 2)
+    except (ValueError, OverflowError):
+        return None
+
+
+def _parse_optional_nonneg_int(text: str) -> Optional[int]:
+    s = (text or "").strip().replace(",", "")
+    if not s:
+        return 0
+    try:
+        f = float(s)
+        if not math.isfinite(f) or f < 0.0 or not float(int(f)) == f:
+            return None
+        return int(f)
+    except (ValueError, OverflowError):
         return None
 
 
@@ -134,34 +151,38 @@ class EditGearAssetDialog(QtWidgets.QDialog):
         self.sold_date_edit.setPlaceholderText("2026-06-01")
         form.addRow(t(self.lang, "dlg_asset_sold_date"), self.sold_date_edit)
 
-        self.alloc_combo = QtWidgets.QComboBox(self)
-        self.alloc_combo.addItem(t(self.lang, "dlg_asset_alloc_global"), "global")
-        self.alloc_combo.addItem(t(self.lang, "dlg_asset_alloc_linked"), "linked_exif")
-        self.alloc_combo.addItem(t(self.lang, "dlg_asset_alloc_custom"), "custom_shots")
-        cur_alloc = str(self._base_item.get("allocation_mode") or "global")
-        a_idx = max(0, self.alloc_combo.findData(cur_alloc))
-        self.alloc_combo.setCurrentIndex(a_idx)
-        self.alloc_combo.currentIndexChanged.connect(self._sync_visibility)
-
-        self.linked_combo = QtWidgets.QComboBox(self)
-        for key, label in self._exif_choices:
-            self.linked_combo.addItem(label, key)
-        linked_keys = self._base_item.get("linked_exif_keys") or []
-        if linked_keys:
-            l_idx = self.linked_combo.findData(linked_keys[0])
-            if l_idx >= 0:
-                self.linked_combo.setCurrentIndex(l_idx)
-
-        self.custom_shots_edit = QtWidgets.QLineEdit(str(self._base_item.get("custom_shots") or ""), self)
-        self.custom_shots_edit.setPlaceholderText("0")
-        self.custom_keepers_edit = QtWidgets.QLineEdit(str(self._base_item.get("custom_keepers") or ""), self)
-        self.custom_keepers_edit.setPlaceholderText("0")
-
-        self.alloc_label = QtWidgets.QLabel(t(self.lang, "dlg_asset_alloc"), self)
-        self.linked_label = QtWidgets.QLabel(t(self.lang, "dlg_asset_linked_target"), self)
-        self.cshots_label = QtWidgets.QLabel(t(self.lang, "dlg_asset_custom_shots"), self)
-        self.ckeepers_label = QtWidgets.QLabel(t(self.lang, "dlg_asset_custom_keepers"), self)
         if self._is_manual:
+            self.alloc_combo = QtWidgets.QComboBox(self)
+            self.alloc_combo.setObjectName("allocCombo")
+            self.alloc_combo.addItem(t(self.lang, "dlg_asset_alloc_global"), "global")
+            self.alloc_combo.addItem(t(self.lang, "dlg_asset_alloc_linked"), "linked_exif")
+            self.alloc_combo.addItem(t(self.lang, "dlg_asset_alloc_custom"), "custom_shots")
+            cur_alloc = str(self._base_item.get("allocation_mode") or "global")
+            a_idx = max(0, self.alloc_combo.findData(cur_alloc))
+            self.alloc_combo.setCurrentIndex(a_idx)
+            self.alloc_combo.currentIndexChanged.connect(self._sync_visibility)
+
+            self.linked_combo = QtWidgets.QComboBox(self)
+            self.linked_combo.setObjectName("linkedCombo")
+            for key, label in self._exif_choices:
+                self.linked_combo.addItem(label, key)
+            linked_keys = self._base_item.get("linked_exif_keys") or []
+            if linked_keys:
+                l_idx = self.linked_combo.findData(linked_keys[0])
+                if l_idx >= 0:
+                    self.linked_combo.setCurrentIndex(l_idx)
+
+            self.custom_shots_edit = QtWidgets.QLineEdit(str(self._base_item.get("custom_shots") or ""), self)
+            self.custom_shots_edit.setObjectName("customShotsEdit")
+            self.custom_shots_edit.setPlaceholderText("0")
+            self.custom_keepers_edit = QtWidgets.QLineEdit(str(self._base_item.get("custom_keepers") or ""), self)
+            self.custom_keepers_edit.setObjectName("customKeepersEdit")
+            self.custom_keepers_edit.setPlaceholderText("0")
+
+            self.alloc_label = QtWidgets.QLabel(t(self.lang, "dlg_asset_alloc"), self)
+            self.linked_label = QtWidgets.QLabel(t(self.lang, "dlg_asset_linked_target"), self)
+            self.cshots_label = QtWidgets.QLabel(t(self.lang, "dlg_asset_custom_shots"), self)
+            self.ckeepers_label = QtWidgets.QLabel(t(self.lang, "dlg_asset_custom_keepers"), self)
             form.addRow(self.alloc_label, self.alloc_combo)
             form.addRow(self.linked_label, self.linked_combo)
             form.addRow(self.cshots_label, self.custom_shots_edit)
@@ -199,6 +220,23 @@ class EditGearAssetDialog(QtWidgets.QDialog):
         self.custom_keepers_edit.setVisible(show_custom)
 
     def _on_save_clicked(self) -> None:
+        for raw_txt in (self.buy_edit.text().strip(), self.val_edit.text().strip()):
+            if raw_txt and _parse_optional_price(raw_txt) is None:
+                QtWidgets.QMessageBox.warning(
+                    self,
+                    t(self.lang, "gui_err_title"),
+                    t(self.lang, "dlg_asset_invalid_num", raw_txt),
+                )
+                return
+        if self._is_manual:
+            for raw_int in (self.custom_shots_edit.text().strip(), self.custom_keepers_edit.text().strip()):
+                if raw_int and _parse_optional_nonneg_int(raw_int) is None:
+                    QtWidgets.QMessageBox.warning(
+                        self,
+                        t(self.lang, "gui_err_title"),
+                        t(self.lang, "dlg_asset_invalid_num", raw_int),
+                    )
+                    return
         buy_s = self.buy_date_edit.text().strip()
         if not _valid_optional_iso_date(buy_s):
             QtWidgets.QMessageBox.warning(self, t(self.lang, "gui_err_title"), t(self.lang, "dlg_asset_invalid_date", buy_s))
@@ -213,16 +251,13 @@ class EditGearAssetDialog(QtWidgets.QDialog):
         status = str(self.status_combo.currentData() or "owned")
         alloc = str(self.alloc_combo.currentData() or "global") if self._is_manual else "exif"
         linked: list[str] = []
-        if self._is_manual and alloc == "linked_exif" and self.linked_combo.currentData():
-            linked = [str(self.linked_combo.currentData())]
-        try:
-            c_shots = max(0, int(self.custom_shots_edit.text().strip() or "0"))
-        except ValueError:
-            c_shots = 0
-        try:
-            c_keepers = max(0, int(self.custom_keepers_edit.text().strip() or "0"))
-        except ValueError:
-            c_keepers = 0
+        if self._is_manual and alloc == "linked_exif":
+            if self.linked_combo.currentData():
+                linked = [str(self.linked_combo.currentData())]
+            elif not self._exif_choices:
+                linked = list(self._base_item.get("linked_exif_keys") or [])[:1]
+        c_shots = (_parse_optional_nonneg_int(self.custom_shots_edit.text()) or 0) if self._is_manual else 0
+        c_keepers = (_parse_optional_nonneg_int(self.custom_keepers_edit.text()) or 0) if self._is_manual else 0
 
         item_id = str(self._base_item.get("id") or "").strip()
         if not item_id and self._is_manual:
@@ -244,6 +279,7 @@ class EditGearAssetDialog(QtWidgets.QDialog):
             "custom_shots": c_shots,
             "custom_keepers": c_keepers,
             "notes": self.notes_edit.text().strip(),
+            "gear_type": str(self._base_item.get("gear_type") or ""),
         }
 
 
@@ -397,11 +433,11 @@ class GearLedgerPage(QtWidgets.QWidget):
         )
 
     def _resolve_snapshot(self, normalizer: Optional[GearNormalizer] = None) -> Optional[dict[str, Any]]:
+        norm = normalizer or self._load_normalizer()
         snap_path = get_gear_snapshot_path(self.project_root)
         snap = load_gear_snapshot(snap_path)
         if snap is not None:
-            return snap
-        norm = normalizer or self._load_normalizer()
+            return normalize_snapshot_aliases(snap, norm)
         cfg_roots: list[Path] = []
         cfg_excludes: list[str] = []
         cfg_path = get_config_path(self.project_root)
@@ -413,25 +449,28 @@ class GearLedgerPage(QtWidgets.QWidget):
                     cfg_excludes = [str(x) for x in (cfg.get("ExcludeFolders") or []) if str(x).strip()]
             except Exception:
                 pass
-        return build_snapshot_from_exif_cache(
+        raw_fb = build_snapshot_from_exif_cache(
             get_cache_path(self.project_root),
             norm,
             photo_roots=cfg_roots or None,
             exclude_folders=cfg_excludes or None,
         )
+        return normalize_snapshot_aliases(raw_fb, norm)
 
     def refresh_from_disk(self, normalizer: Optional[GearNormalizer] = None) -> None:
+        norm = normalizer or self._load_normalizer()
         self.ledger = load_gear_ledger(get_gear_ledger_path(self.project_root))
-        self.snapshot = self._resolve_snapshot(normalizer)
+        self.snapshot = self._resolve_snapshot(norm)
         if not self.ledger["items"] and self.snapshot is not None:
-            self.ledger, _ = sync_snapshot_to_ledger(self.ledger, self.snapshot, normalizer=normalizer or self._load_normalizer())
-            save_gear_ledger(get_gear_ledger_path(self.project_root), self.ledger)
+            self.ledger, counts = sync_snapshot_to_ledger(self.ledger, self.snapshot, normalizer=norm)
+            if counts["added"] or counts["migrated"]:
+                save_gear_ledger(get_gear_ledger_path(self.project_root), self.ledger)
         self._render_view()
 
     def on_scan_snapshot_updated(self, snapshot: dict[str, Any], normalizer: GearNormalizer) -> None:
-        self.snapshot = snapshot
+        self.snapshot = normalize_snapshot_aliases(snapshot, normalizer)
         self.ledger = load_gear_ledger(get_gear_ledger_path(self.project_root))
-        self.ledger, _ = sync_snapshot_to_ledger(self.ledger, snapshot, normalizer=normalizer)
+        self.ledger, _ = sync_snapshot_to_ledger(self.ledger, self.snapshot, normalizer=normalizer)
         save_gear_ledger(get_gear_ledger_path(self.project_root), self.ledger)
         self._render_view()
 

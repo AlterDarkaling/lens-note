@@ -1673,6 +1673,45 @@ class TestGearSnapshotAndPaths(unittest.TestCase):
             self.assertEqual(snap["cameras"]["Sony α7 IV"]["raw_shots"], 2)
             self.assertEqual(snap["cameras"]["Sony α7 IV"]["folded_shots"], 1)
 
+    def test_bootstrap_from_cache_supports_drive_root_paths(self) -> None:
+        from src.exif_scanner import build_snapshot_from_exif_cache
+
+        normalizer = GearNormalizer(get_aliases_path(PROJECT_ROOT))
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_file = Path(tmp) / "exif_cache.json"
+            drive_root = Path(Path.cwd().anchor or ("C:\\" if os.name == "nt" else "/"))
+            sample_path = str(drive_root / "Photos2026" / "Trip" / "IMG_0001.JPG").lower()
+            entries = {
+                sample_path: {
+                    "meta": {
+                        "ft": "JPEG",
+                        "mk": "SONY",
+                        "md": "ILCE-7M4",
+                        "lm": "FE 35mm F1.4 GM",
+                        "li": "",
+                        "ln": "",
+                        "ls": "",
+                        "fl": 35.0,
+                        "fl35": 35.0,
+                        "dt": "2026-07-01",
+                        "hr": 12,
+                        "ts": 100.0,
+                        "sub": True,
+                        "dm": "single",
+                        "sq": 1,
+                        "bu": "",
+                        "rt": 5,
+                        "pk": 0,
+                    }
+                }
+            }
+            cache_file.write_text(json.dumps({"entries": entries}), encoding="utf-8")
+            snap = build_snapshot_from_exif_cache(cache_file, normalizer, photo_roots=[drive_root])
+            self.assertIsNotNone(snap)
+            assert snap is not None
+            self.assertEqual(snap["totals"]["raw"]["shots"], 1)
+            self.assertIn("Sony α7 IV", snap["cameras"])
+
     def test_cli_snapshot_guard_protects_existing_snapshot_on_adhoc_root(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
@@ -2059,6 +2098,98 @@ class TestGearLedgerEngine(unittest.TestCase):
         lens_only = evaluate_ledger_portfolio(ledger, snapshot, mode="folded", category_filter="lens", as_of_date=as_of)
         self.assertAlmostEqual(lens_only["summary"]["gross_cost_per_shot"], 5.0)
 
+    def test_sync_snapshot_alias_migration_resolves_shots_without_rescan(self) -> None:
+        from src.gear_ledger import evaluate_ledger_portfolio, normalize_snapshot_aliases, sync_snapshot_to_ledger
+
+        normalizer = GearNormalizer(get_aliases_path(PROJECT_ROOT))
+        stale_snapshot = {
+            "totals": {"folded": {"shots": 500, "keepers": 120}, "raw": {"shots": 600, "keepers": 130}},
+            "cameras": {
+                "ILCE-7M4": {
+                    "gear_type": "camera",
+                    "raw_shots": 600,
+                    "raw_keepers": 130,
+                    "folded_shots": 500,
+                    "folded_keepers": 120,
+                    "first_date": "2026-01-01",
+                    "last_date": "2026-06-01",
+                    "active_days": 5,
+                }
+            },
+            "lenses": {},
+        }
+        ledger = {
+            "version": 1,
+            "currency": "¥",
+            "ignored_exif_keys": [],
+            "items": [
+                {
+                    "id": "exif_camera:ILCE-7M4",
+                    "name": "ILCE-7M4",
+                    "source": "exif_camera",
+                    "exif_key": "ILCE-7M4",
+                    "category": "camera",
+                    "status": "owned",
+                    "purchase_price": 10000.0,
+                    "current_value": 8000.0,
+                }
+            ],
+        }
+        updated, counts = sync_snapshot_to_ledger(ledger, stale_snapshot, normalizer=normalizer)
+        self.assertEqual(counts["migrated"], 1)
+        norm_snap = normalize_snapshot_aliases(stale_snapshot, normalizer)
+        ev = evaluate_ledger_portfolio(updated, norm_snap, mode="folded")
+        cam_row = ev["items"][0]
+        self.assertEqual(cam_row["shots"], 500)
+        self.assertEqual(cam_row["keepers"], 120)
+        self.assertAlmostEqual(cam_row["net_cost_per_shot"], 4.0)
+
+    def test_realized_loss_excludes_unvalued_sold_items_and_clean_guards_infinity(self) -> None:
+        from src.gear_ledger import _clean_nonneg_int, _clean_price, evaluate_ledger_portfolio
+
+        self.assertIsNone(_clean_price("inf"))
+        self.assertIsNone(_clean_price("-100"))
+        self.assertIsNone(_clean_price("nan"))
+        self.assertEqual(_clean_nonneg_int("inf"), 0)
+        self.assertEqual(_clean_nonneg_int("-5"), 0)
+
+        ledger_unvalued_only = {
+            "version": 1,
+            "currency": "¥",
+            "items": [
+                {
+                    "id": "manual:sold1",
+                    "name": "Sold Unvalued",
+                    "source": "manual",
+                    "category": "lens",
+                    "status": "sold",
+                    "purchase_price": 3000.0,
+                    "current_value": None,
+                }
+            ],
+        }
+        ev1 = evaluate_ledger_portfolio(ledger_unvalued_only, None)
+        self.assertIsNone(ev1["summary"]["realized_loss"])
+
+        ledger_mixed = {
+            "version": 1,
+            "currency": "¥",
+            "items": [
+                *ledger_unvalued_only["items"],
+                {
+                    "id": "manual:sold2",
+                    "name": "Sold Valued",
+                    "source": "manual",
+                    "category": "lens",
+                    "status": "sold",
+                    "purchase_price": 5000.0,
+                    "current_value": 4000.0,
+                },
+            ],
+        }
+        ev2 = evaluate_ledger_portfolio(ledger_mixed, None)
+        self.assertAlmostEqual(ev2["summary"]["realized_loss"], 1000.0)
+
 
 class TestGearReportHtml(unittest.TestCase):
     def test_build_gear_report_html_embeds_escaped_payload_and_renders_sections(self) -> None:
@@ -2185,6 +2316,37 @@ class TestGearReportHtml(unittest.TestCase):
             self.assertNotIn("54321", main_html)
             self.assertNotIn("purchase_price", main_html)
 
+    def test_gear_report_html_safe_localstorage_and_escaped_currency(self) -> None:
+        from src.app_paths import get_gear_template_path
+        from src.gear_ledger import build_gear_report_html
+
+        tpl_text = get_gear_template_path(PROJECT_ROOT).read_text(encoding="utf-8")
+        self.assertIn("try { theme = localStorage.getItem", tpl_text)
+        self.assertNotIn('let theme = localStorage.getItem("ln_gear_theme")', tpl_text)
+        self.assertNotIn("${fmtMoney(", tpl_text)
+
+        ledger = {
+            "version": 1,
+            "currency": "<img/src=x>",
+            "items": [
+                {
+                    "id": "manual:l1",
+                    "name": "Light",
+                    "source": "manual",
+                    "category": "lighting",
+                    "status": "owned",
+                    "purchase_price": 1000.0,
+                    "current_value": 800.0,
+                }
+            ],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / "gear.html"
+            build_gear_report_html(ledger, None, get_gear_template_path(PROJECT_ROOT), out_path)
+            html = out_path.read_text(encoding="utf-8")
+            self.assertNotIn("<img/src=x>", html)
+            self.assertIn("\\u003cimg/src=x>", html)
+
 
 class TestGuiLedgerPanel(unittest.TestCase):
     def test_gear_ledger_page_sync_add_lighting_edit_and_export_html(self) -> None:
@@ -2292,6 +2454,106 @@ class TestGuiLedgerPanel(unittest.TestCase):
         self.assertEqual(data["custom_keepers"], 45)
         dlg.close()
         app.processEvents()
+
+    def test_edit_gear_asset_dialog_exif_hides_allocation_and_rejects_bad_prices(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6 import QtWidgets
+        from src.gui_ledger_panel import EditGearAssetDialog
+
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        exif_dlg = EditGearAssetDialog(
+            item={
+                "id": "exif_camera:Sony α7 IV",
+                "name": "Sony α7 IV",
+                "source": "exif_camera",
+                "exif_key": "Sony α7 IV",
+                "category": "camera",
+                "status": "owned",
+                "purchase_price": 12000.0,
+                "current_value": 9500.0,
+            },
+            exif_choices=[("camera:Sony α7 IV", "Sony α7 IV")],
+            lang="zh",
+        )
+        exif_dlg.show()
+        app.processEvents()
+        for child in exif_dlg.findChildren(QtWidgets.QWidget):
+            if child.objectName() in ("allocCombo", "linkedCombo", "customShotsEdit", "customKeepersEdit"):
+                self.assertFalse(child.isVisible())
+        if hasattr(exif_dlg, "alloc_combo"):
+            self.assertFalse(exif_dlg.alloc_combo.isVisible())
+
+        # Invalid numeric input must trigger warning and NOT call accept()
+        exif_dlg.buy_edit.setText("1200元")
+        with mock.patch("src.gui_ledger_panel.QtWidgets.QMessageBox.warning") as m_warn:
+            exif_dlg._on_save_clicked()
+            m_warn.assert_called_once()
+        self.assertNotEqual(exif_dlg.result(), int(QtWidgets.QDialog.DialogCode.Accepted))
+        exif_dlg.close()
+        app.processEvents()
+
+    def test_main_window_on_scan_done_autosyncs_new_gear_into_nonempty_ledger(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+        from src.app_paths import get_gear_ledger_path, get_gear_snapshot_path
+        from src.gear_ledger import load_gear_ledger, save_gear_ledger, save_gear_snapshot
+        from src.gui_qt import LensNoteMainWindow
+
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            (td / "gear_aliases.json").write_text((PROJECT_ROOT / "gear_aliases.json").read_text(encoding="utf-8"), encoding="utf-8")
+            save_gear_ledger(
+                get_gear_ledger_path(td),
+                {
+                    "version": 1,
+                    "currency": "¥",
+                    "ignored_exif_keys": ["exif_camera:IgnoredCam"],
+                    "items": [
+                        {
+                            "id": "manual:light1",
+                            "name": "Existing Light",
+                            "source": "manual",
+                            "category": "lighting",
+                            "status": "owned",
+                            "purchase_price": 1000.0,
+                            "current_value": 800.0,
+                        }
+                    ],
+                },
+            )
+            win = LensNoteMainWindow(
+                initial_roots=[],
+                project_root=td,
+                config_loader=lambda: {"PhotoRoots": [], "ExcludeFolders": [], "Lang": "zh"},
+                config_saver=lambda *_: None,
+                open_browser_fn=lambda *_: None,
+            )
+            save_gear_snapshot(
+                get_gear_snapshot_path(td),
+                {
+                    "version": 1,
+                    "scanned_at": "2026-12-12 22:00:00",
+                    "roots": [str(td)],
+                    "source_mode": "scan",
+                    "totals": {"folded": {"shots": 50, "keepers": 10}, "raw": {"shots": 60, "keepers": 10}},
+                    "cameras": {"IgnoredCam": {"gear_type": "camera", "raw_shots": 10, "raw_keepers": 0, "folded_shots": 10, "folded_keepers": 0}},
+                    "lenses": {"Sony FE 85mm f/1.4 GM": {"gear_type": "camera", "raw_shots": 50, "raw_keepers": 10, "folded_shots": 40, "folded_keepers": 10}},
+                },
+            )
+            out_rep = td / "output" / "r.html"
+            out_rep.parent.mkdir(parents=True, exist_ok=True)
+            out_rep.write_text("<html/>", encoding="utf-8")
+            win._on_scan_done({"logical_photos": 50, "deduped_pairs": 0, "rated_photos": 10, "elapsed_sec": 0.1}, str(out_rep))
+            app.processEvents()
+
+            saved = load_gear_ledger(get_gear_ledger_path(td))
+            ids = {it["id"] for it in saved["items"]}
+            self.assertIn("manual:light1", ids)
+            self.assertIn("exif_lens:Sony FE 85mm f/1.4 GM", ids)
+            self.assertNotIn("exif_camera:IgnoredCam", ids)
+            win.close()
+            app.processEvents()
 
 
 if __name__ == "__main__":

@@ -271,7 +271,8 @@ tr:hover td { background: var(--bg-hover); }
 <script>
 const DATA = /*__GEAR_LEDGER_DATA__*/{};
 let lang = /*__DEFAULT_LANG__*/"zh";
-let theme = localStorage.getItem("ln_gear_theme") || "dark";
+let theme = "dark";
+try { theme = localStorage.getItem("ln_gear_theme") || "dark"; } catch (e) {}
 let burstMode = DATA.default_mode === "raw" ? "raw" : "folded";
 let statusFilter = "all";
 let catFilter = "all";
@@ -316,6 +317,7 @@ const I18N = {
     kpiNetDep: "累计净折旧 & 保值率",
     kpiRet: (r) => r === null ? "保值率 —" : `综合保值率 ${(r * 100).toFixed(1)}%`,
     kpiCostShot: "全局单张与成片成本",
+    perShotUnit: "/张",
     kpiCostSub: (grossS, netK, shots, cur) => `投入 ${cur}${grossS}/张 · 成片折旧 ${cur}${netK}/张 (全库${shots}张)`,
     kpiDaily: "日均总持有损耗",
     kpiDailySub: (actD, cur) => actD === null ? "需填写购入日期与配对现价" : `当前持有日均 ${cur}${actD}/天`,
@@ -392,6 +394,7 @@ const I18N = {
     kpiNetDep: "Net Depreciation & Retention",
     kpiRet: (r) => r === null ? "Retention —" : `Retention ${(r * 100).toFixed(1)}%`,
     kpiCostShot: "Portfolio Cost / Shot & Keeper",
+    perShotUnit: "/shot",
     kpiCostSub: (grossS, netK, shots, cur) => `Gross ${cur}${grossS}/shot · Net ${cur}${netK}/keeper (÷${shots})`,
     kpiDaily: "Total Daily Burn",
     kpiDailySub: (actD, cur) => actD === null ? "Requires purchase date & valuation" : `Active owned ${cur}${actD}/day`,
@@ -627,7 +630,7 @@ function renderKPIs(pf) {
     </div>
     <div class="kpi">
       <div class="kpi-label">${esc(tr("kpiCostShot"))}</div>
-      <div class="kpi-val">${esc(s.netShot !== null ? fmtMoney(s.netShot, 2) + "/张" : "—")}</div>
+      <div class="kpi-val">${esc(s.netShot !== null ? fmtMoney(s.netShot, 2) + tr("perShotUnit") : "—")}</div>
       <div class="kpi-sub">${esc(tr("kpiCostSub")(gShot, nKeeper, s.libShots, cur))}</div>
     </div>
     <div class="kpi">
@@ -706,7 +709,12 @@ function renderQuadChart(pf) {
   wrap.innerHTML = svg;
   wrap.querySelectorAll(".qpt").forEach(el => {
     const p = pts[Number(el.getAttribute("data-idx"))];
-    el.onmousemove = ev => showTip(ev, `<strong>${esc(p.name)}</strong><br/>${p.shots} shots · ${fmtMoney(p.net_cost_per_shot, 2)}/shot<br/>Net Dep: ${fmtMoney(p.net_depreciation, 0)}`);
+    const lblShots = lang === "zh" ? `${p.shots} 张` : `${p.shots} shots`;
+    const unitVal = esc(fmtMoney(p.net_cost_per_shot, 2));
+    const depVal = esc(fmtMoney(p.net_depreciation, 0));
+    const lblUnit = lang === "zh" ? `${unitVal}/张` : `${unitVal}/shot`;
+    const lblDep = lang === "zh" ? `净折旧: ${depVal}` : `Net Dep: ${depVal}`;
+    el.onmousemove = ev => showTip(ev, `<strong>${esc(p.name)}</strong><br/>${esc(lblShots)} · ${lblUnit}<br/>${lblDep}`);
     el.onmouseleave = hideTip;
   });
 }
@@ -727,6 +735,9 @@ function renderNonExif(pf) {
     const linkExtra = (m.effective_allocation === "linked_exif" && (m.linked_exif_keys || []).length)
       ? ` (${esc(String(m.linked_exif_keys[0]).replace(/^(camera|lens):/, ""))})`
       : "";
+    const holdPart = m.held_days !== null
+      ? (m.daily_cost !== null ? `${m.held_days}d · ${esc(fmtMoney(m.daily_cost, 1))}/d` : `${m.held_days}d`)
+      : "—";
     return `
       <div class="mini-item">
         <div class="mini-item-top">
@@ -737,7 +748,7 @@ function renderNonExif(pf) {
           ${esc(fmtMoney(m.purchase_price, 0))} → ${esc(fmtMoney(m.current_value, 0))} · ${esc(allocLbl)}${linkExtra}
         </div>
         <div style="font-size:0.76rem;color:var(--text-dim);margin-top:4px;font-family:var(--mono)">
-          ${m.held_days ? m.held_days + "d · " + fmtMoney(m.daily_cost, 1) + "/d" : "—"} · ${m.shots} shots
+          ${holdPart} · ${m.shots} shots
         </div>
       </div>`;
   }).join("") + `</div>`;
@@ -819,7 +830,7 @@ document.getElementById("btnBurstMode").onclick = () => {
 };
 document.getElementById("btnTheme").onclick = () => {
   theme = theme === "light" ? "dark" : "light";
-  localStorage.setItem("ln_gear_theme", theme);
+  try { localStorage.setItem("ln_gear_theme", theme); } catch (e) {}
   renderAll();
 };
 document.getElementById("btnLang").onclick = () => {

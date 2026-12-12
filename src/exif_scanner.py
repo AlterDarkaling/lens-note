@@ -1130,7 +1130,14 @@ def build_snapshot_from_exif_cache(
 
     norm_roots: list[str] = []
     for r in photo_roots or []:
-        rs = os.path.normpath(str(Path(r).resolve())).rstrip("\\/").lower()
+        raw_r = os.path.normpath(str(Path(r).resolve()))
+        is_win_drive_root = os.name == "nt" and len(raw_r) == 3 and raw_r[1:] == ":\\"
+        if os.name == "nt" and len(raw_r) == 2 and raw_r[1] == ":":
+            rs = (raw_r + os.sep).lower()
+        elif is_win_drive_root or len(raw_r) <= 1:
+            rs = raw_r.lower()
+        else:
+            rs = raw_r.rstrip("\\/").lower()
         if rs and rs not in norm_roots:
             norm_roots.append(rs)
 
@@ -1159,16 +1166,18 @@ def build_snapshot_from_exif_cache(
         matched_root = ""
         if norm_roots:
             for r_prefix in norm_roots:
-                if norm_file == r_prefix or norm_file.startswith(r_prefix + os.sep):
+                check_prefix = r_prefix if r_prefix.endswith(os.sep) else (r_prefix + os.sep)
+                if norm_file == r_prefix or norm_file.startswith(check_prefix):
                     matched_root = r_prefix
                     break
             if not matched_root:
                 continue
 
-        dir_norm = os.path.normpath(str(p_obj.parent)).rstrip("\\/").lower()
+        parent_norm = os.path.normpath(str(p_obj.parent)).lower()
+        dir_norm = parent_norm if (len(parent_norm) <= 1 or (os.name == "nt" and len(parent_norm) == 3 and parent_norm[1:] == ":\\")) else parent_norm.rstrip("\\/")
         rel_parts: tuple[str, ...]
         if matched_root:
-            rel_str = os.path.relpath(dir_norm, matched_root)
+            rel_str = os.path.relpath(parent_norm, matched_root)
             rel_parts = tuple(part for part in Path(rel_str).parts if part not in (".", ""))
         else:
             rel_parts = p_obj.parent.parts
