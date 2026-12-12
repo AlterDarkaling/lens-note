@@ -2024,5 +2024,131 @@ class TestGearLedgerEngine(unittest.TestCase):
         self.assertAlmostEqual(lens_only["summary"]["gross_cost_per_shot"], 5.0)
 
 
+class TestGearReportHtml(unittest.TestCase):
+    def test_build_gear_report_html_embeds_escaped_payload_and_renders_sections(self) -> None:
+        from datetime import date
+        from src.app_paths import get_gear_template_path
+        from src.gear_ledger import build_gear_report_html
+
+        ledger = {
+            "version": 1,
+            "currency": "¥",
+            "ignored_exif_keys": [],
+            "items": [
+                {
+                    "id": "exif_camera:Sony α7 IV",
+                    "name": "Sony α7 IV",
+                    "source": "exif_camera",
+                    "exif_key": "Sony α7 IV",
+                    "category": "camera",
+                    "status": "owned",
+                    "purchase_price": 14500.0,
+                    "current_value": 10800.0,
+                    "purchase_date": "2024-03-01",
+                    "allocation_mode": "exif",
+                },
+                {
+                    "id": "manual:xss1",
+                    "name": "Godox </script><script>alert(1)</script>",
+                    "source": "manual",
+                    "exif_key": "",
+                    "category": "lighting",
+                    "status": "owned",
+                    "purchase_price": 2400.0,
+                    "current_value": 1700.0,
+                    "purchase_date": "2025-01-15",
+                    "allocation_mode": "global",
+                },
+            ],
+        }
+        snapshot = {
+            "scanned_at": "2026-12-12 20:00:00",
+            "roots": ["D:/Photos/2026"],
+            "source_mode": "scan",
+            "totals": {"folded": {"shots": 800, "keepers": 160}, "raw": {"shots": 1000, "keepers": 180}},
+            "cameras": {"Sony α7 IV": {"folded_shots": 800, "folded_keepers": 160, "raw_shots": 1000, "raw_keepers": 180}},
+            "lenses": {},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / "lens-note-gear-ledger.html"
+            built = build_gear_report_html(
+                ledger=ledger,
+                snapshot=snapshot,
+                template_path=get_gear_template_path(PROJECT_ROOT),
+                output_path=out_path,
+                default_lang="zh",
+                mode="folded",
+                as_of_date=date(2026, 12, 12),
+            )
+            self.assertEqual(built, out_path)
+            self.assertTrue(out_path.is_file())
+            html = out_path.read_text(encoding="utf-8")
+            self.assertIn("/*__GEAR_LEDGER_DATA__*/", html)
+            self.assertNotIn("Godox </script>", html)
+            self.assertIn("Godox \\u003c/script>", html)
+            self.assertIn("14500.0", html)
+            self.assertIn("categoryChart", html)
+            self.assertIn("quadChart", html)
+            self.assertIn("ledgerTableWrap", html)
+
+    def test_main_report_remains_completely_isolated_from_gear_ledger_prices(self) -> None:
+        from src.report_builder import build_html_report
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            ledger_file = tmp_path / "gear_ledger.json"
+            ledger_file.write_text(
+                json.dumps(
+                    {
+                        "version": 1,
+                        "currency": "¥",
+                        "items": [
+                            {
+                                "id": "exif_camera:Sony α7 IV",
+                                "name": "Sony α7 IV",
+                                "source": "exif_camera",
+                                "exif_key": "Sony α7 IV",
+                                "category": "camera",
+                                "status": "owned",
+                                "purchase_price": 98765.43,
+                                "current_value": 54321.1,
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            dataset = {
+                "photos": [
+                    {
+                        "date": "2026-06-01",
+                        "hour": 17,
+                        "outing": "StreetWalk",
+                        "root": "2026",
+                        "camera": "Sony α7 IV",
+                        "lens": "Sony FE 35mm f/1.4 GM",
+                        "gear_type": "camera",
+                        "fl35": 35.0,
+                        "fl_phys": 35.0,
+                        "rating": 5,
+                        "pick": 0,
+                        "orient": "L",
+                        "burst_rep": 1,
+                        "burst_rating": 5,
+                        "burst_pick": 0,
+                        "fnum": 1.4,
+                        "iso": 100,
+                    }
+                ],
+                "health": {"logical_photos": 1},
+            }
+            main_out = tmp_path / "2026_lens-note.html"
+            build_html_report(dataset, get_template_path(PROJECT_ROOT), main_out, default_lang="zh")
+            main_html = main_out.read_text(encoding="utf-8")
+            self.assertNotIn("98765", main_html)
+            self.assertNotIn("54321", main_html)
+            self.assertNotIn("purchase_price", main_html)
+
+
 if __name__ == "__main__":
     unittest.main()

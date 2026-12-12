@@ -533,3 +533,86 @@ def evaluate_ledger_portfolio(
         "category_breakdown": [c for c in cat_map.values() if c["count"] > 0],
         "items": evaluated,
     }
+
+
+def _pack_mode_metrics(m: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "effective_allocation": m["effective_allocation"],
+        "shots": m["shots"],
+        "keepers": m["keepers"],
+        "net_depreciation": m["net_depreciation"],
+        "retention_rate": m["retention_rate"],
+        "gross_cost_per_shot": m["gross_cost_per_shot"],
+        "gross_cost_per_keeper": m["gross_cost_per_keeper"],
+        "net_cost_per_shot": m["net_cost_per_shot"],
+        "net_cost_per_keeper": m["net_cost_per_keeper"],
+        "held_days": m["held_days"],
+        "daily_cost": m["daily_cost"],
+        "monthly_cost": m["monthly_cost"],
+        "annualized_depreciation_rate": m["annualized_depreciation_rate"],
+        "has_paired_valuation": m["has_paired_valuation"],
+        "missing_valuation": m["missing_valuation"],
+        "date_valid": m["date_valid"],
+    }
+
+
+def build_gear_report_html(
+    ledger: dict[str, Any],
+    snapshot: Optional[dict[str, Any]],
+    template_path: Path,
+    output_path: Path,
+    default_lang: str = "zh",
+    mode: str = "folded",
+    as_of_date: Optional[date] = None,
+) -> Path:
+    """Build standalone offline HTML Gear Asset & Cost Estimator report."""
+    ref_date = as_of_date or date.today()
+    folded_eval = evaluate_ledger_portfolio(ledger, snapshot, mode="folded", as_of_date=ref_date)
+    raw_eval = evaluate_ledger_portfolio(ledger, snapshot, mode="raw", as_of_date=ref_date)
+    raw_by_id = {it["id"]: it for it in raw_eval["items"]}
+
+    packed_items: list[dict[str, Any]] = []
+    for f_item in folded_eval["items"]:
+        r_item = raw_by_id.get(f_item["id"], f_item)
+        packed_items.append(
+            {
+                "id": f_item["id"],
+                "name": f_item["name"],
+                "source": f_item["source"],
+                "category": f_item["category"],
+                "status": f_item["status"],
+                "purchase_price": f_item["purchase_price"],
+                "current_value": f_item["current_value"],
+                "purchase_date": f_item["purchase_date"],
+                "sold_date": f_item["sold_date"],
+                "linked_exif_keys": f_item["linked_exif_keys"],
+                "notes": f_item["notes"],
+                "folded": _pack_mode_metrics(f_item),
+                "raw": _pack_mode_metrics(r_item),
+            }
+        )
+
+    totals_node = (snapshot or {}).get("totals") or {}
+    payload = {
+        "currency": str(ledger.get("currency") or "¥").strip() or "¥",
+        "default_mode": "raw" if mode == "raw" else "folded",
+        "scanned_at": str((snapshot or {}).get("scanned_at") or ""),
+        "source_mode": str((snapshot or {}).get("source_mode") or ""),
+        "totals": {
+            "folded": totals_node.get("folded") or {"shots": 0, "keepers": 0},
+            "raw": totals_node.get("raw") or {"shots": 0, "keepers": 0},
+        },
+        "items": packed_items,
+    }
+    json_safe = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
+    lang_code = "en" if default_lang == "en" else "zh"
+
+    tpl = Path(template_path).read_text(encoding="utf-8")
+    html = (
+        tpl.replace("/*__GEAR_LEDGER_DATA__*/{}", f"/*__GEAR_LEDGER_DATA__*/{json_safe}")
+        .replace('/*__DEFAULT_LANG__*/"zh"', json.dumps(lang_code))
+    )
+    out = Path(output_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(html, encoding="utf-8")
+    return out

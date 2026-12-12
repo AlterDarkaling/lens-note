@@ -1,0 +1,841 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>lens-note · 器材资产与单张成本</title>
+<style>
+:root {
+  --bg: #0c0e12;
+  --bg-elev: #14171e;
+  --bg-card: #181c24;
+  --bg-hover: #202531;
+  --border: rgba(255,255,255,0.08);
+  --border-strong: rgba(255,255,255,0.16);
+  --text: #f3f1ec;
+  --text-muted: #9aa0ad;
+  --text-dim: #686f7d;
+  --accent: #e85d3f;
+  --accent-2: #f0a542;
+  --accent-soft: rgba(232,93,63,0.16);
+  --good: #4cc38a;
+  --good-soft: rgba(76,195,138,0.14);
+  --warn: #f0a542;
+  --warn-soft: rgba(240,165,66,0.14);
+  --bar-muted: rgba(255,255,255,0.14);
+  --bar-muted-hover: rgba(255,255,255,0.24);
+  --shadow: 0 10px 30px rgba(0,0,0,0.35);
+  --radius: 14px;
+  --mono: ui-monospace, "Cascadia Mono", "SFMono-Regular", Consolas, monospace;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+html[data-theme="light"] {
+  --bg: #f6f4ef;
+  --bg-elev: #ffffff;
+  --bg-card: #ffffff;
+  --bg-hover: #efece4;
+  --border: rgba(20,20,20,0.09);
+  --border-strong: rgba(20,20,20,0.18);
+  --text: #1b1b1d;
+  --text-muted: #5d616b;
+  --text-dim: #8a8e98;
+  --accent: #c9472b;
+  --accent-2: #d68516;
+  --accent-soft: rgba(201,71,43,0.11);
+  --good: #1f8a5b;
+  --good-soft: rgba(31,138,91,0.11);
+  --warn: #b86e0c;
+  --warn-soft: rgba(184,110,12,0.12);
+  --bar-muted: rgba(20,20,20,0.10);
+  --bar-muted-hover: rgba(20,20,20,0.18);
+  --shadow: 0 8px 24px rgba(30,25,18,0.06);
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--sans);
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  transition: background 0.2s ease, color 0.2s ease;
+}
+.container { max-width: 1380px; margin: 0 auto; padding: 18px 22px 48px; }
+.topbar {
+  position: sticky; top: 0; z-index: 30;
+  background: color-mix(in srgb, var(--bg) 90%, transparent);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 18px;
+}
+.topbar-inner { max-width: 1380px; margin: 0 auto; padding: 14px 22px 12px; display: flex; flex-direction: column; gap: 10px; }
+.topbar-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.brand { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.brand-mark { display: inline-flex; align-items: center; gap: 8px; font-weight: 700; font-size: 1.05rem; letter-spacing: 0.02em; }
+.brand-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 12px var(--accent); }
+.brand-sub { color: var(--text-muted); font-size: 0.8rem; font-family: var(--mono); }
+.actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.btn, .pill {
+  border: 1px solid var(--border-strong);
+  background: var(--bg-card);
+  color: var(--text);
+  border-radius: 8px;
+  padding: 6px 11px;
+  font-size: 0.8rem;
+  font-family: inherit;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.btn:hover, .pill:hover { background: var(--bg-hover); }
+.pill.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.filter-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.filter-group { display: flex; align-items: center; gap: 6px; }
+.filter-label { font-size: 0.75rem; color: var(--text-muted); }
+select, input.search-box {
+  background: var(--bg-card);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 5px 10px;
+  font-size: 0.8rem;
+  font-family: inherit;
+}
+input.search-box { min-width: 170px; }
+.seg { display: inline-flex; border: 1px solid var(--border-strong); border-radius: 8px; overflow: hidden; background: var(--bg-card); }
+.seg button {
+  border: none; background: transparent; color: var(--text-muted);
+  padding: 5px 10px; font-size: 0.78rem; cursor: pointer; font-family: inherit;
+}
+.seg button.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.notice-bar {
+  border: 1px solid color-mix(in srgb, var(--warn) 40%, var(--border));
+  background: var(--warn-soft);
+  color: var(--text);
+  border-radius: 10px;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  font-size: 0.82rem;
+}
+.kpi-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
+.kpi {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+  box-shadow: var(--shadow);
+}
+.kpi-label { font-size: 0.76rem; color: var(--text-muted); margin-bottom: 6px; }
+.kpi-val { font-size: 1.48rem; font-weight: 700; font-family: var(--mono); letter-spacing: -0.02em; }
+.kpi-val.accent { color: var(--accent); }
+.kpi-val.good { color: var(--good); }
+.kpi-sub { font-size: 0.74rem; color: var(--text-dim); margin-top: 4px; font-family: var(--mono); }
+.grid-charts { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 16px; }
+.card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px 18px;
+  box-shadow: var(--shadow);
+  margin-bottom: 16px;
+}
+.grid-charts .card { margin-bottom: 0; }
+.card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+.card-title { font-size: 0.96rem; font-weight: 700; }
+.card-desc { font-size: 0.78rem; color: var(--text-muted); margin-top: 2px; }
+.svg-wrap { width: 100%; overflow-x: auto; }
+.nonexif-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
+.mini-item {
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+  border-radius: 10px;
+  padding: 11px 13px;
+}
+.mini-item-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 4px; }
+.mini-item-name { font-weight: 600; font-size: 0.86rem; }
+.badge {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-family: var(--mono);
+  border: 1px solid var(--border-strong);
+  color: var(--text-muted);
+}
+.badge.good { border-color: color-mix(in srgb, var(--good) 45%, transparent); background: var(--good-soft); color: var(--good); }
+.badge.warn { border-color: color-mix(in srgb, var(--warn) 45%, transparent); background: var(--warn-soft); color: var(--warn); }
+.badge.accent { border-color: color-mix(in srgb, var(--accent) 45%, transparent); background: var(--accent-soft); color: var(--accent); }
+.table-wrap { width: 100%; overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 0.81rem; }
+th, td { padding: 9px 10px; border-bottom: 1px solid var(--border); text-align: right; white-space: nowrap; }
+th:first-child, td:first-child, th:nth-child(2), td:nth-child(2), th:nth-child(3), td:nth-child(3) { text-align: left; }
+th { color: var(--text-muted); font-weight: 600; font-size: 0.75rem; cursor: pointer; user-select: none; }
+th:hover { color: var(--text); }
+td.mono { font-family: var(--mono); }
+tr:hover td { background: var(--bg-hover); }
+.footer-note { color: var(--text-dim); font-size: 0.75rem; margin-top: 8px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.tooltip {
+  position: fixed; z-index: 99; pointer-events: none;
+  background: var(--bg-elev); color: var(--text);
+  border: 1px solid var(--border-strong); border-radius: 8px;
+  padding: 8px 10px; font-size: 0.76rem; box-shadow: var(--shadow);
+  display: none; max-width: 280px;
+}
+@media (max-width: 1120px) {
+  .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .grid-charts { grid-template-columns: 1fr; }
+}
+@media (max-width: 640px) {
+  .kpi-grid { grid-template-columns: 1fr; }
+}
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="topbar-row">
+      <div class="brand">
+        <span class="brand-mark"><span class="brand-dot"></span><span>lens-note</span><span id="brandSub" style="font-weight:500;font-size:0.9rem;color:var(--text-muted)"></span></span>
+        <span class="brand-sub" id="snapshotMeta"></span>
+      </div>
+      <div class="actions">
+        <button class="pill active" id="btnBurstMode" type="button"></button>
+        <button class="btn" id="btnTheme" type="button"></button>
+        <button class="btn" id="btnLang" type="button"></button>
+      </div>
+    </div>
+    <div class="filter-bar">
+      <div class="filter-group">
+        <span class="filter-label" id="lblStatus"></span>
+        <div class="seg" id="statusSeg"></div>
+      </div>
+      <div class="filter-group">
+        <span class="filter-label" id="lblCategory"></span>
+        <select id="catSelect"></select>
+      </div>
+      <div class="filter-group">
+        <input class="search-box" id="searchInput" type="search">
+      </div>
+    </div>
+  </div>
+</header>
+
+<main class="container">
+  <div class="notice-bar" id="coverageBanner" style="display:none"></div>
+  <section class="kpi-grid" id="kpiGrid"></section>
+
+  <section class="grid-charts">
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <div class="card-title" id="tCatChart"></div>
+          <div class="card-desc" id="dCatChart"></div>
+        </div>
+      </div>
+      <div class="svg-wrap" id="categoryChart"></div>
+    </div>
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <div class="card-title" id="tQuad"></div>
+          <div class="card-desc" id="dQuad"></div>
+        </div>
+      </div>
+      <div class="svg-wrap" id="quadChart"></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <div>
+        <div class="card-title" id="tNonExif"></div>
+        <div class="card-desc" id="dNonExif"></div>
+      </div>
+    </div>
+    <div id="nonExifWrap"></div>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <div>
+        <div class="card-title" id="tTable"></div>
+        <div class="card-desc" id="dTable"></div>
+      </div>
+    </div>
+    <div class="table-wrap" id="ledgerTableWrap"></div>
+  </section>
+
+  <footer class="footer-note" id="footerNote"></footer>
+</main>
+
+<div class="tooltip" id="tooltip"></div>
+
+<script>
+const DATA = /*__GEAR_LEDGER_DATA__*/{};
+let lang = /*__DEFAULT_LANG__*/"zh";
+let theme = localStorage.getItem("ln_gear_theme") || "dark";
+let burstMode = DATA.default_mode === "raw" ? "raw" : "folded";
+let statusFilter = "all";
+let catFilter = "all";
+let searchQuery = "";
+let sortKey = "purchase_price";
+let sortAsc = false;
+
+const I18N = {
+  zh: {
+    brandSub: "· 器材资产与单张成本",
+    meta: (at, shots, keepers, cur) => `快照: ${at || "未扫描"} · 全库 ${shots} 张 / ${keepers} 成片 · 币种 ${cur}`,
+    burstFolded: "连拍折叠口径",
+    burstRaw: "原始快门口径",
+    themeDark: "宣纸浅色",
+    themeLight: "暗房深色",
+    langBtn: "EN",
+    statusLabel: "持有状态",
+    statusAll: "全部",
+    statusOwned: "持有中",
+    statusSold: "已出掉",
+    catLabel: "分类",
+    catAll: "全部分类",
+    searchPh: "搜索器材或备注...",
+    cats: {
+      camera: "相机机身",
+      lens: "镜头",
+      lighting: "灯具照明",
+      modifier: "控光/引闪",
+      support: "三脚架/云台",
+      accessory: "滤镜/配件",
+    },
+    allocs: {
+      exif: "EXIF 实拍",
+      global: "全库摊销",
+      linked_exif: "关联器材",
+      custom_shots: "估算张数",
+    },
+    kpiInvested: "总购入投入",
+    kpiInvestedSub: (o, s) => `持有 ${o} 件 · 已出 ${s} 件`,
+    kpiCurrent: "当前估值 / 回血",
+    kpiCurrentSub: (ownedV, soldV, cur) => `在手 ${cur}${ownedV} · 已出回血 ${cur}${soldV}`,
+    kpiNetDep: "累计净折旧 & 保值率",
+    kpiRet: (r) => r === null ? "保值率 —" : `综合保值率 ${(r * 100).toFixed(1)}%`,
+    kpiCostShot: "全局单张与成片成本",
+    kpiCostSub: (grossS, netK, shots, cur) => `投入 ${cur}${grossS}/张 · 成片折旧 ${cur}${netK}/张 (全库${shots}张)`,
+    kpiDaily: "日均总持有损耗",
+    kpiDailySub: (actD, cur) => actD === null ? "需填写购入日期与配对现价" : `当前持有日均 ${cur}${actD}/天`,
+    tCatChart: "分类资产构成：购入投入 vs 现值/回血",
+    dCatChart: "对比各类器材的累计投入与当前剩余价值，直观看出主要资产分布与折旧去向",
+    tQuad: "器材效率象限：拍摄输出 vs 单张净折旧",
+    dQuad: "仅统计有独立张数归属的器材；右下角越靠右越低越省钱（高频低折旧主力）",
+    tNonExif: "灯具与非 EXIF 附件专题盘点",
+    dNonExif: "常亮灯、闪光灯、控光与三脚架不写入 EXIF，支持计入全局池、关联单机/单镜或手填张数",
+    nonExifEmpty: "当前筛选下暂无手工添加的灯具/附件。",
+    tTable: "全部器材财务与单张成本明细",
+    dTable: "点击任意表头可排序；未填现价不按 0 元计算亏损，持有不足 30 天不推算年化折旧",
+    cols: [
+      ["name", "器材名称"],
+      ["category", "分类"],
+      ["status", "状态"],
+      ["purchase_price", "购入价"],
+      ["current_value", "现价/回血"],
+      ["net_depreciation", "净折旧"],
+      ["retention_rate", "保值率"],
+      ["held_days", "持有天"],
+      ["daily_cost", "日均损耗"],
+      ["annualized_depreciation_rate", "年化折旧"],
+      ["shots", "拍摄张数"],
+      ["keepers", "成片数"],
+      ["gross_cost_per_shot", "投入/张"],
+      ["net_cost_per_shot", "折旧/张"],
+      ["net_cost_per_keeper", "折旧/成片"],
+    ],
+    covWarn: (mv, md) => {
+      const parts = [];
+      if (mv > 0) parts.push(`${mv} 件已填购入价但未填现价（未按 0 元折旧，已排除出净折旧计算）`);
+      if (md > 0) parts.push(`${md} 件未填有效购入日期（未计入日均持有损耗）`);
+      return "口径提醒：" + parts.join("；");
+    },
+    shortHold: "< 30天",
+    noPlot: "暂无具备独立张数与折旧数据的器材可供绘图",
+    appreciated: "增值",
+    footer: "100% 本地离线运算生成 · 价格信息仅存于本页面与本地账本，未写入主年度报告",
+  },
+  en: {
+    brandSub: " · Gear Ledger & Cost",
+    meta: (at, shots, keepers, cur) => `Snapshot: ${at || "None"} · Library ${shots} shots / ${keepers} keepers · Currency ${cur}`,
+    burstFolded: "Burst Folded",
+    burstRaw: "Raw Shutters",
+    themeDark: "Paper Light",
+    themeLight: "Darkroom",
+    langBtn: "中文",
+    statusLabel: "Status",
+    statusAll: "All",
+    statusOwned: "Owned",
+    statusSold: "Sold",
+    catLabel: "Category",
+    catAll: "All Categories",
+    searchPh: "Search gear or notes...",
+    cats: {
+      camera: "Camera",
+      lens: "Lens",
+      lighting: "Lighting",
+      modifier: "Modifier",
+      support: "Support",
+      accessory: "Accessory",
+    },
+    allocs: {
+      exif: "EXIF Tracked",
+      global: "Global Pool",
+      linked_exif: "Linked Gear",
+      custom_shots: "Est. Shots",
+    },
+    kpiInvested: "Total Invested",
+    kpiInvestedSub: (o, s) => `Owned ${o} · Sold ${s}`,
+    kpiCurrent: "Current / Recovered",
+    kpiCurrentSub: (ownedV, soldV, cur) => `Held ${cur}${ownedV} · Sold ${cur}${soldV}`,
+    kpiNetDep: "Net Depreciation & Retention",
+    kpiRet: (r) => r === null ? "Retention —" : `Retention ${(r * 100).toFixed(1)}%`,
+    kpiCostShot: "Portfolio Cost / Shot & Keeper",
+    kpiCostSub: (grossS, netK, shots, cur) => `Gross ${cur}${grossS}/shot · Net ${cur}${netK}/keeper (÷${shots})`,
+    kpiDaily: "Total Daily Burn",
+    kpiDailySub: (actD, cur) => actD === null ? "Requires purchase date & valuation" : `Active owned ${cur}${actD}/day`,
+    tCatChart: "Asset Mix: Purchase vs Current / Recovered",
+    dCatChart: "Compare total spend vs remaining value across bodies, lenses, lighting, and support",
+    tQuad: "Efficiency Quadrant: Shots Output vs Net Cost / Shot",
+    dQuad: "Excludes global-pool items; bottom-right represents high-output, low-depreciation workhorses",
+    tNonExif: "Lighting & Non-EXIF Gear Breakdown",
+    dNonExif: "Strobes, continuous lights, modifiers, and tripods outside camera EXIF",
+    nonExifEmpty: "No manual lighting or accessory entries under current filters.",
+    tTable: "Full Gear Financial & Per-Shot Ledger",
+    dTable: "Click column headers to sort; missing current valuations are excluded rather than treated as zero",
+    cols: [
+      ["name", "Gear"],
+      ["category", "Category"],
+      ["status", "Status"],
+      ["purchase_price", "Purchase"],
+      ["current_value", "Current/Sold"],
+      ["net_depreciation", "Net Dep"],
+      ["retention_rate", "Retention"],
+      ["held_days", "Held Days"],
+      ["daily_cost", "Daily Cost"],
+      ["annualized_depreciation_rate", "Annual Dep"],
+      ["shots", "Shots"],
+      ["keepers", "Keepers"],
+      ["gross_cost_per_shot", "Gross/Shot"],
+      ["net_cost_per_shot", "Net/Shot"],
+      ["net_cost_per_keeper", "Net/Keeper"],
+    ],
+    covWarn: (mv, md) => {
+      const parts = [];
+      if (mv > 0) parts.push(`${mv} item(s) missing valuation (excluded from net depreciation)`);
+      if (md > 0) parts.push(`${md} item(s) missing valid purchase date (excluded from daily burn)`);
+      return "Coverage note: " + parts.join("; ");
+    },
+    shortHold: "< 30d",
+    noPlot: "Not enough priced gear with attributed shots to plot quadrant.",
+    appreciated: "Gain",
+    footer: "100% offline calculation · Prices stay isolated in this private page and local ledger",
+  }
+};
+
+function tr(k) { return (I18N[lang] || I18N.zh)[k]; }
+function esc(s) {
+  return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+function fmtMoney(v, decimals = 0) {
+  if (v === null || v === undefined || Number.isNaN(v)) return "—";
+  const cur = DATA.currency || "¥";
+  const neg = v < 0;
+  const abs = Math.abs(v).toLocaleString(undefined, { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
+  return `${neg ? "-" : ""}${cur}${abs}`;
+}
+function fmtNum(v, decimals = 2) {
+  if (v === null || v === undefined || Number.isNaN(v)) return "—";
+  return Number(v).toLocaleString(undefined, { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
+}
+
+const tip = document.getElementById("tooltip");
+function showTip(ev, html) {
+  tip.innerHTML = html;
+  tip.style.display = "block";
+  const x = Math.min(window.innerWidth - 295, ev.clientX + 12);
+  const y = Math.min(window.innerHeight - 120, ev.clientY + 12);
+  tip.style.left = Math.max(8, x) + "px";
+  tip.style.top = Math.max(8, y) + "px";
+}
+function hideTip() { tip.style.display = "none"; }
+
+function computeFilteredPortfolio() {
+  const mode = burstMode;
+  const libTotals = ((DATA.totals || {})[mode]) || { shots: 0, keepers: 0 };
+  const q = searchQuery.trim().toLowerCase();
+  const rows = [];
+  for (const rawItem of (DATA.items || [])) {
+    if (statusFilter !== "all" && rawItem.status !== statusFilter) continue;
+    if (catFilter !== "all" && rawItem.category !== catFilter) continue;
+    if (q) {
+      const hay = `${rawItem.name || ""} ${rawItem.notes || ""} ${rawItem.category || ""}`.toLowerCase();
+      if (!hay.includes(q)) continue;
+    }
+    const modeMetrics = (rawItem[mode]) || {};
+    rows.push({ ...rawItem, ...modeMetrics });
+  }
+
+  let ownedPurchase = 0, ownedCurrent = 0, soldPurchase = 0, soldRecovered = 0;
+  let totalPurchase = 0, pairedPurchase = 0, pairedValuation = 0, pairedNetDep = 0;
+  let missingVal = 0, missingDate = 0, dailyBurn = 0, activeDailyBurn = 0;
+  let hasDaily = false, hasActiveDaily = false, hasPurchase = false, hasPaired = false;
+  let ownedCount = 0, soldCount = 0;
+  const catMap = {};
+
+  for (const r of rows) {
+    if (!catMap[r.category]) {
+      catMap[r.category] = { category: r.category, count: 0, purchase_sum: 0, valuation_sum: 0, net_dep: 0 };
+    }
+    const cm = catMap[r.category];
+    cm.count += 1;
+    const p = r.purchase_price;
+    const v = r.current_value;
+    if (r.status === "owned") {
+      ownedCount += 1;
+      if (p !== null && p !== undefined) ownedPurchase += p;
+      if (v !== null && v !== undefined) ownedCurrent += v;
+    } else {
+      soldCount += 1;
+      if (p !== null && p !== undefined) soldPurchase += p;
+      if (v !== null && v !== undefined) soldRecovered += v;
+    }
+    if (p !== null && p !== undefined) {
+      hasPurchase = true;
+      totalPurchase += p;
+      cm.purchase_sum += p;
+    }
+    if (r.missing_valuation) missingVal += 1;
+    if (!r.date_valid && r.has_paired_valuation) missingDate += 1;
+    if (r.has_paired_valuation && p !== null && v !== null) {
+      hasPaired = true;
+      pairedPurchase += p;
+      pairedValuation += v;
+      pairedNetDep += (p - v);
+      cm.valuation_sum += v;
+      cm.net_dep += (p - v);
+    }
+    if (r.daily_cost !== null && r.daily_cost !== undefined) {
+      dailyBurn += r.daily_cost;
+      hasDaily = true;
+      if (r.status === "owned") {
+        activeDailyBurn += r.daily_cost;
+        hasActiveDaily = true;
+      }
+    }
+  }
+
+  const libShots = libTotals.shots || 0;
+  const libKeepers = libTotals.keepers || 0;
+  return {
+    rows,
+    categories: Object.values(catMap),
+    summary: {
+      ownedCount,
+      soldCount,
+      totalPurchase,
+      ownedCurrent,
+      soldRecovered,
+      pairedPurchase,
+      pairedValuation,
+      pairedNetDep,
+      hasPaired,
+      retention: pairedPurchase > 0 ? pairedValuation / pairedPurchase : null,
+      missingVal,
+      missingDate,
+      libShots,
+      libKeepers,
+      grossShot: (hasPurchase && libShots > 0) ? totalPurchase / libShots : null,
+      netShot: (hasPaired && libShots > 0) ? pairedNetDep / libShots : null,
+      netKeeper: (hasPaired && libKeepers > 0) ? pairedNetDep / libKeepers : null,
+      dailyBurn: hasDaily ? dailyBurn : null,
+      activeDailyBurn: hasActiveDaily ? activeDailyBurn : null,
+    }
+  };
+}
+
+function applyTheme() {
+  document.documentElement.setAttribute("data-theme", theme === "light" ? "light" : "dark");
+}
+
+function renderTopControls() {
+  document.getElementById("brandSub").textContent = tr("brandSub");
+  const tMode = ((DATA.totals || {})[burstMode]) || { shots: 0, keepers: 0 };
+  document.getElementById("snapshotMeta").textContent = tr("meta")(DATA.scanned_at, tMode.shots, tMode.keepers, DATA.currency || "¥");
+  const burstBtn = document.getElementById("btnBurstMode");
+  burstBtn.textContent = burstMode === "folded" ? tr("burstFolded") : tr("burstRaw");
+  burstBtn.classList.toggle("active", burstMode === "folded");
+  document.getElementById("btnTheme").textContent = theme === "light" ? tr("themeLight") : tr("themeDark");
+  document.getElementById("btnLang").textContent = tr("langBtn");
+
+  document.getElementById("lblStatus").textContent = tr("statusLabel");
+  const statusSeg = document.getElementById("statusSeg");
+  statusSeg.innerHTML = "";
+  for (const [val, key] of [["all", "statusAll"], ["owned", "statusOwned"], ["sold", "statusSold"]]) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = tr(key);
+    if (statusFilter === val) b.classList.add("active");
+    b.onclick = () => { statusFilter = val; renderAll(); };
+    statusSeg.appendChild(b);
+  }
+
+  document.getElementById("lblCategory").textContent = tr("catLabel");
+  const sel = document.getElementById("catSelect");
+  const cats = tr("cats");
+  sel.innerHTML = `<option value="all">${esc(tr("catAll"))}</option>` +
+    Object.keys(cats).map(k => `<option value="${k}">${esc(cats[k])}</option>`).join("");
+  sel.value = catFilter;
+
+  const sInp = document.getElementById("searchInput");
+  sInp.placeholder = tr("searchPh");
+}
+
+function renderKPIs(pf) {
+  const s = pf.summary;
+  const cur = DATA.currency || "¥";
+  const banner = document.getElementById("coverageBanner");
+  if (s.missingVal > 0 || s.missingDate > 0) {
+    banner.style.display = "block";
+    banner.textContent = tr("covWarn")(s.missingVal, s.missingDate);
+  } else {
+    banner.style.display = "none";
+  }
+
+  const netDepStr = s.hasPaired ? fmtMoney(s.pairedNetDep, 0) : "—";
+  const netCls = s.hasPaired && s.pairedNetDep <= 0 ? "kpi-val good" : "kpi-val accent";
+  const gShot = s.grossShot !== null ? s.grossShot.toFixed(2) : "—";
+  const nKeeper = s.netKeeper !== null ? s.netKeeper.toFixed(2) : "—";
+  const actD = s.activeDailyBurn !== null ? s.activeDailyBurn.toFixed(1) : null;
+
+  document.getElementById("kpiGrid").innerHTML = `
+    <div class="kpi">
+      <div class="kpi-label">${esc(tr("kpiInvested"))}</div>
+      <div class="kpi-val">${esc(fmtMoney(s.totalPurchase, 0))}</div>
+      <div class="kpi-sub">${esc(tr("kpiInvestedSub")(s.ownedCount, s.soldCount))}</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">${esc(tr("kpiCurrent"))}</div>
+      <div class="kpi-val">${esc(fmtMoney(s.ownedCurrent + s.soldRecovered, 0))}</div>
+      <div class="kpi-sub">${esc(tr("kpiCurrentSub")(s.ownedCurrent.toFixed(0), s.soldRecovered.toFixed(0), cur))}</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">${esc(tr("kpiNetDep"))}</div>
+      <div class="${netCls}">${esc(netDepStr)}</div>
+      <div class="kpi-sub">${esc(tr("kpiRet")(s.retention))}</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">${esc(tr("kpiCostShot"))}</div>
+      <div class="kpi-val">${esc(s.netShot !== null ? fmtMoney(s.netShot, 2) + "/张" : "—")}</div>
+      <div class="kpi-sub">${esc(tr("kpiCostSub")(gShot, nKeeper, s.libShots, cur))}</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">${esc(tr("kpiDaily"))}</div>
+      <div class="kpi-val">${esc(s.dailyBurn !== null ? fmtMoney(s.dailyBurn, 1) + "/d" : "—")}</div>
+      <div class="kpi-sub">${esc(tr("kpiDailySub")(actD, cur))}</div>
+    </div>
+  `;
+}
+
+function renderCategoryChart(pf) {
+  document.getElementById("tCatChart").textContent = tr("tCatChart");
+  document.getElementById("dCatChart").textContent = tr("dCatChart");
+  const wrap = document.getElementById("categoryChart");
+  const cats = pf.categories;
+  if (!cats.length) {
+    wrap.innerHTML = `<div style="color:var(--text-dim);font-size:0.82rem;padding:24px 0">—</div>`;
+    return;
+  }
+  const catNames = tr("cats");
+  const W = 580, H = Math.max(190, cats.length * 46 + 34);
+  const padL = 104, padR = 92, padT = 16, rowH = 44;
+  const maxV = Math.max(1, ...cats.map(c => Math.max(c.purchase_sum, c.valuation_sum)));
+  const usableW = W - padL - padR;
+
+  let svg = `<svg viewBox="0 0 ${W} ${H}" width="100%" style="max-width:${W}px;display:block">`;
+  cats.forEach((c, idx) => {
+    const y = padT + idx * rowH;
+    const w1 = (c.purchase_sum / maxV) * usableW;
+    const w2 = (c.valuation_sum / maxV) * usableW;
+    const lbl = catNames[c.category] || c.category;
+    svg += `<text x="${padL - 8}" y="${y + 18}" text-anchor="end" fill="var(--text-muted)" font-size="11">${esc(lbl)}</text>`;
+    svg += `<rect x="${padL}" y="${y + 4}" width="${Math.max(2, w1)}" height="12" rx="4" fill="var(--bar-muted)" />`;
+    svg += `<rect x="${padL}" y="${y + 20}" width="${Math.max(2, w2)}" height="12" rx="4" fill="var(--accent)" />`;
+    svg += `<text x="${padL + Math.max(w1, w2) + 8}" y="${y + 21}" fill="var(--text-muted)" font-size="10.5" font-family="var(--mono)">${esc(fmtMoney(c.purchase_sum, 0))} → ${esc(fmtMoney(c.valuation_sum, 0))}</text>`;
+  });
+  svg += `</svg>`;
+  wrap.innerHTML = svg;
+}
+
+function renderQuadChart(pf) {
+  document.getElementById("tQuad").textContent = tr("tQuad");
+  document.getElementById("dQuad").textContent = tr("dQuad");
+  const wrap = document.getElementById("quadChart");
+  const pts = pf.rows.filter(r => r.effective_allocation !== "global" && r.shots > 0 && r.net_cost_per_shot !== null);
+  if (!pts.length) {
+    wrap.innerHTML = `<div style="color:var(--text-dim);font-size:0.82rem;padding:24px 0">${esc(tr("noPlot"))}</div>`;
+    return;
+  }
+  const W = 580, H = 260, pL = 58, pR = 24, pT = 20, pB = 34;
+  const maxX = Math.max(10, ...pts.map(p => p.shots));
+  const minY = Math.min(0, ...pts.map(p => p.net_cost_per_shot));
+  const maxY = Math.max(1, ...pts.map(p => p.net_cost_per_shot));
+  const sx = x => pL + (x / maxX) * (W - pL - pR);
+  const sy = y => H - pB - ((y - minY) / Math.max(0.01, maxY - minY)) * (H - pT - pB);
+
+  let svg = `<svg viewBox="0 0 ${W} ${H}" width="100%" style="max-width:${W}px;display:block">`;
+  svg += `<line x1="${pL}" y1="${H - pB}" x2="${W - pR}" y2="${H - pB}" stroke="var(--border-strong)" />`;
+  svg += `<line x1="${pL}" y1="${pT}" x2="${pL}" y2="${H - pB}" stroke="var(--border-strong)" />`;
+  if (minY < 0 && maxY > 0) {
+    const y0 = sy(0);
+    svg += `<line x1="${pL}" y1="${y0}" x2="${W - pR}" y2="${y0}" stroke="var(--good)" stroke-dasharray="4 4" opacity="0.7" />`;
+  }
+  pts.forEach((p, i) => {
+    const cx = sx(p.shots);
+    const cy = sy(p.net_cost_per_shot);
+    const col = p.net_cost_per_shot <= 0 ? "var(--good)" : "var(--accent)";
+    svg += `<circle class="qpt" data-idx="${i}" cx="${cx}" cy="${cy}" r="6" fill="${col}" fill-opacity="0.82" stroke="var(--bg)" stroke-width="1.5" style="cursor:pointer" />`;
+    if (pts.length <= 10 || i < 4) {
+      svg += `<text x="${cx + 8}" y="${cy + 3}" fill="var(--text-muted)" font-size="10">${esc(p.name.slice(0, 18))}</text>`;
+    }
+  });
+  svg += `<text x="${W - pR}" y="${H - 8}" text-anchor="end" fill="var(--text-dim)" font-size="10">${lang === "zh" ? "拍摄张数 →" : "Shots →"}</text>`;
+  svg += `<text x="${pL + 4}" y="${pT + 8}" fill="var(--text-dim)" font-size="10">${lang === "zh" ? "折旧/张 ↑" : "Net/Shot ↑"}</text>`;
+  svg += `</svg>`;
+  wrap.innerHTML = svg;
+  wrap.querySelectorAll(".qpt").forEach(el => {
+    const p = pts[Number(el.getAttribute("data-idx"))];
+    el.onmousemove = ev => showTip(ev, `<strong>${esc(p.name)}</strong><br/>${p.shots} shots · ${fmtMoney(p.net_cost_per_shot, 2)}/shot<br/>Net Dep: ${fmtMoney(p.net_depreciation, 0)}`);
+    el.onmouseleave = hideTip;
+  });
+}
+
+function renderNonExif(pf) {
+  document.getElementById("tNonExif").textContent = tr("tNonExif");
+  document.getElementById("dNonExif").textContent = tr("dNonExif");
+  const wrap = document.getElementById("nonExifWrap");
+  const manuals = pf.rows.filter(r => r.source === "manual");
+  if (!manuals.length) {
+    wrap.innerHTML = `<div style="color:var(--text-dim);font-size:0.82rem">${esc(tr("nonExifEmpty"))}</div>`;
+    return;
+  }
+  const cats = tr("cats"), allocs = tr("allocs");
+  wrap.innerHTML = `<div class="nonexif-grid">` + manuals.map(m => {
+    const allocLbl = allocs[m.effective_allocation] || m.effective_allocation;
+    const catLbl = cats[m.category] || m.category;
+    const linkExtra = (m.effective_allocation === "linked_exif" && (m.linked_exif_keys || []).length)
+      ? ` (${esc(String(m.linked_exif_keys[0]).replace(/^(camera|lens):/, ""))})`
+      : "";
+    return `
+      <div class="mini-item">
+        <div class="mini-item-top">
+          <span class="mini-item-name">${esc(m.name)}</span>
+          <span class="badge">${esc(catLbl)}</span>
+        </div>
+        <div style="font-size:0.78rem;color:var(--text-muted);font-family:var(--mono)">
+          ${esc(fmtMoney(m.purchase_price, 0))} → ${esc(fmtMoney(m.current_value, 0))} · ${esc(allocLbl)}${linkExtra}
+        </div>
+        <div style="font-size:0.76rem;color:var(--text-dim);margin-top:4px;font-family:var(--mono)">
+          ${m.held_days ? m.held_days + "d · " + fmtMoney(m.daily_cost, 1) + "/d" : "—"} · ${m.shots} shots
+        </div>
+      </div>`;
+  }).join("") + `</div>`;
+}
+
+function renderTable(pf) {
+  document.getElementById("tTable").textContent = tr("tTable");
+  document.getElementById("dTable").textContent = tr("dTable");
+  const cols = tr("cols");
+  const rows = [...pf.rows].sort((a, b) => {
+    const va = a[sortKey], vb = b[sortKey];
+    if (va === null || va === undefined) return 1;
+    if (vb === null || vb === undefined) return -1;
+    if (typeof va === "string") return sortAsc ? va.localeCompare(vb) : vb.localeCompare(va);
+    return sortAsc ? va - vb : vb - va;
+  });
+  const cats = tr("cats");
+  const statusMap = { owned: tr("statusOwned"), sold: tr("statusSold") };
+
+  let html = `<table><thead><tr>` + cols.map(([k, lbl]) => {
+    const arrow = sortKey === k ? (sortAsc ? " ▲" : " ▼") : "";
+    return `<th data-k="${k}">${esc(lbl + arrow)}</th>`;
+  }).join("") + `</tr></thead><tbody>`;
+
+  for (const r of rows) {
+    const retStr = r.retention_rate !== null ? `${(r.retention_rate * 100).toFixed(1)}%` : "—";
+    const annStr = r.annualized_depreciation_rate !== null
+      ? `${(r.annualized_depreciation_rate * 100).toFixed(1)}%`
+      : (r.date_valid && r.held_days !== null && r.held_days < 30 && r.has_paired_valuation ? tr("shortHold") : "—");
+    const statusBadge = r.status === "sold"
+      ? `<span class="badge warn">${esc(statusMap.sold)}</span>`
+      : `<span class="badge good">${esc(statusMap.owned)}</span>`;
+    html += `<tr>
+      <td><strong>${esc(r.name)}</strong>${r.notes ? `<div style="font-size:0.72rem;color:var(--text-dim)">${esc(r.notes)}</div>` : ""}</td>
+      <td>${esc(cats[r.category] || r.category)}</td>
+      <td>${statusBadge}</td>
+      <td class="mono">${esc(fmtMoney(r.purchase_price, 0))}</td>
+      <td class="mono">${esc(fmtMoney(r.current_value, 0))}</td>
+      <td class="mono">${esc(fmtMoney(r.net_depreciation, 0))}</td>
+      <td class="mono">${esc(retStr)}</td>
+      <td class="mono">${r.held_days !== null ? r.held_days : "—"}</td>
+      <td class="mono">${esc(r.daily_cost !== null ? fmtMoney(r.daily_cost, 1) : "—")}</td>
+      <td class="mono">${esc(annStr)}</td>
+      <td class="mono">${r.shots ? r.shots.toLocaleString() : "—"}</td>
+      <td class="mono">${r.keepers ? r.keepers.toLocaleString() : "—"}</td>
+      <td class="mono">${esc(r.gross_cost_per_shot !== null ? fmtMoney(r.gross_cost_per_shot, 2) : "—")}</td>
+      <td class="mono">${esc(r.net_cost_per_shot !== null ? fmtMoney(r.net_cost_per_shot, 2) : "—")}</td>
+      <td class="mono">${esc(r.net_cost_per_keeper !== null ? fmtMoney(r.net_cost_per_keeper, 2) : "—")}</td>
+    </tr>`;
+  }
+  html += `</tbody></table>`;
+  const wrap = document.getElementById("ledgerTableWrap");
+  wrap.innerHTML = html;
+  wrap.querySelectorAll("th[data-k]").forEach(th => {
+    th.onclick = () => {
+      const k = th.getAttribute("data-k");
+      if (sortKey === k) sortAsc = !sortAsc;
+      else { sortKey = k; sortAsc = (k === "name" || k === "category" || k === "status"); }
+      renderAll();
+    };
+  });
+}
+
+function renderAll() {
+  applyTheme();
+  renderTopControls();
+  const pf = computeFilteredPortfolio();
+  renderKPIs(pf);
+  renderCategoryChart(pf);
+  renderQuadChart(pf);
+  renderNonExif(pf);
+  renderTable(pf);
+  document.getElementById("footerNote").innerHTML = `<span>${esc(tr("footer"))}</span><span>lens-note · gear ledger</span>`;
+}
+
+document.getElementById("btnBurstMode").onclick = () => {
+  burstMode = burstMode === "folded" ? "raw" : "folded";
+  renderAll();
+};
+document.getElementById("btnTheme").onclick = () => {
+  theme = theme === "light" ? "dark" : "light";
+  localStorage.setItem("ln_gear_theme", theme);
+  renderAll();
+};
+document.getElementById("btnLang").onclick = () => {
+  lang = lang === "zh" ? "en" : "zh";
+  renderAll();
+};
+document.getElementById("catSelect").onchange = e => {
+  catFilter = e.target.value;
+  renderAll();
+};
+document.getElementById("searchInput").oninput = e => {
+  searchQuery = e.target.value;
+  renderAll();
+};
+
+renderAll();
+</script>
+</body>
+</html>
