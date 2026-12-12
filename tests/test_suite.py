@@ -1666,5 +1666,363 @@ class TestGearSnapshotAndPaths(unittest.TestCase):
             )
 
 
+class TestGearLedgerEngine(unittest.TestCase):
+    def test_sync_skips_unknown_honors_ignored_and_migrates_aliases(self) -> None:
+        from datetime import date
+        from src.gear_ledger import (
+            load_gear_ledger,
+            restore_ignored_exif_keys,
+            save_gear_ledger,
+            sync_snapshot_to_ledger,
+        )
+
+        normalizer = GearNormalizer(get_aliases_path(PROJECT_ROOT))
+        snapshot = {
+            "totals": {"raw": {"shots": 100, "keepers": 20}, "folded": {"shots": 80, "keepers": 20}},
+            "cameras": {
+                "ILCE-7M4": {"gear_type": "camera", "raw_shots": 70, "raw_keepers": 15, "folded_shots": 60, "folded_keepers": 15},
+                "Friend Cam": {"gear_type": "camera", "raw_shots": 20, "raw_keepers": 5, "folded_shots": 15, "folded_keepers": 5},
+                "Unknown Camera": {"gear_type": "camera", "raw_shots": 10, "raw_keepers": 0, "folded_shots": 5, "folded_keepers": 0},
+            },
+            "lenses": {
+                "FE 35mm": {"gear_type": "camera", "raw_shots": 70, "raw_keepers": 15, "folded_shots": 60, "folded_keepers": 15},
+                "": {"gear_type": "camera", "raw_shots": 30, "raw_keepers": 5, "folded_shots": 20, "folded_keepers": 5},
+            },
+        }
+        ledger = {
+            "version": 1,
+            "currency": "¥",
+            "ignored_exif_keys": ["exif_camera:Friend Cam"],
+            "items": [
+                {
+                    "id": "exif_camera:ILCE-7M4",
+                    "name": "ILCE-7M4",
+                    "source": "exif_camera",
+                    "exif_key": "ILCE-7M4",
+                    "category": "camera",
+                    "status": "owned",
+                    "purchase_price": 12000.0,
+                    "current_value": 9500.0,
+                    "purchase_date": "2025-01-01",
+                    "sold_date": "",
+                    "allocation_mode": "exif",
+                    "linked_exif_keys": [],
+                    "custom_shots": 0,
+                    "custom_keepers": 0,
+                    "notes": "",
+                }
+            ],
+        }
+
+        updated, counts = sync_snapshot_to_ledger(ledger, snapshot, normalizer=normalizer)
+        self.assertEqual(counts["migrated"], 1)
+        self.assertEqual(counts["added"], 1)
+        self.assertEqual(counts["skipped_ignored"], 1)
+        ids = {it["id"]: it for it in updated["items"]}
+        self.assertIn("exif_camera:Sony α7 IV", ids)
+        self.assertNotIn("exif_camera:ILCE-7M4", ids)
+        self.assertNotIn("exif_camera:Friend Cam", ids)
+        self.assertNotIn("exif_camera:Unknown Camera", ids)
+        self.assertNotIn("exif_lens:", ids)
+        self.assertEqual(ids["exif_camera:Sony α7 IV"]["purchase_price"], 12000.0)
+        self.assertEqual(ids["exif_camera:Sony α7 IV"]["current_value"], 9500.0)
+        self.assertIn("exif_lens:FE 35mm", ids)
+
+        restored = restore_ignored_exif_keys(updated)
+        updated2, counts2 = sync_snapshot_to_ledger(restored, snapshot, normalizer=normalizer)
+        self.assertEqual(counts2["added"], 1)
+        self.assertTrue(any(it["id"] == "exif_camera:Friend Cam" for it in updated2["items"]))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "gear_ledger.json"
+            save_gear_ledger(p, updated2)
+            loaded = load_gear_ledger(p)
+            self.assertEqual(len(loaded["items"]), len(updated2["items"]))
+            self.assertEqual(loaded["currency"], "¥")
+
+    def test_alias_migration_preserves_both_when_target_already_exists(self) -> None:
+        from src.gear_ledger import sync_snapshot_to_ledger
+
+        normalizer = GearNormalizer(get_aliases_path(PROJECT_ROOT))
+        ledger = {
+            "version": 1,
+            "currency": "¥",
+            "ignored_exif_keys": [],
+            "items": [
+                {
+                    "id": "exif_camera:ILCE-7M4",
+                    "name": "ILCE-7M4",
+                    "source": "exif_camera",
+                    "exif_key": "ILCE-7M4",
+                    "category": "camera",
+                    "status": "owned",
+                    "purchase_price": 11000.0,
+                    "current_value": 9000.0,
+                    "purchase_date": "",
+                    "sold_date": "",
+                    "allocation_mode": "exif",
+                    "linked_exif_keys": [],
+                    "custom_shots": 0,
+                    "custom_keepers": 0,
+                    "notes": "",
+                },
+                {
+                    "id": "exif_camera:Sony α7 IV",
+                    "name": "Sony α7 IV",
+                    "source": "exif_camera",
+                    "exif_key": "Sony α7 IV",
+                    "category": "camera",
+                    "status": "owned",
+                    "purchase_price": 12000.0,
+                    "current_value": 9500.0,
+                    "purchase_date": "",
+                    "sold_date": "",
+                    "allocation_mode": "exif",
+                    "linked_exif_keys": [],
+                    "custom_shots": 0,
+                    "custom_keepers": 0,
+                    "notes": "",
+                },
+            ],
+        }
+        updated, counts = sync_snapshot_to_ledger(ledger, {"cameras": {}, "lenses": {}}, normalizer=normalizer)
+        self.assertEqual(counts["migrated"], 0)
+        by_id = {it["id"]: it for it in updated["items"]}
+        self.assertEqual(by_id["exif_camera:ILCE-7M4"]["purchase_price"], 11000.0)
+        self.assertEqual(by_id["exif_camera:Sony α7 IV"]["purchase_price"], 12000.0)
+
+    def test_evaluate_item_handles_owned_sold_appreciation_and_unvalued_item(self) -> None:
+        from src.gear_ledger import evaluate_item_metrics
+
+        snap = {
+            "totals": {"folded": {"shots": 1000, "keepers": 250}, "raw": {"shots": 1000, "keepers": 250}},
+            "cameras": {
+                "CamA": {"folded_shots": 1000, "folded_keepers": 250, "raw_shots": 1000, "raw_keepers": 250},
+                "ZeroCam": {"folded_shots": 0, "folded_keepers": 0, "raw_shots": 0, "raw_keepers": 0},
+            },
+            "lenses": {
+                "LensB": {"folded_shots": 400, "folded_keepers": 100, "raw_shots": 400, "raw_keepers": 100},
+                "LensC": {"folded_shots": 200, "folded_keepers": 50, "raw_shots": 200, "raw_keepers": 50},
+            },
+        }
+        owned_m = evaluate_item_metrics(
+            {
+                "id": "exif_camera:CamA",
+                "name": "CamA",
+                "source": "exif_camera",
+                "exif_key": "CamA",
+                "category": "camera",
+                "status": "owned",
+                "purchase_price": 10000.0,
+                "current_value": 8000.0,
+                "allocation_mode": "exif",
+            },
+            snap,
+        )
+        self.assertAlmostEqual(owned_m["gross_cost_per_shot"], 10.0)
+        self.assertAlmostEqual(owned_m["net_depreciation"], 2000.0)
+        self.assertAlmostEqual(owned_m["retention_rate"], 0.8)
+        self.assertAlmostEqual(owned_m["net_cost_per_shot"], 2.0)
+        self.assertAlmostEqual(owned_m["net_cost_per_keeper"], 8.0)
+
+        sold_app = evaluate_item_metrics(
+            {
+                "id": "exif_lens:LensB",
+                "name": "LensB",
+                "source": "exif_lens",
+                "exif_key": "LensB",
+                "category": "lens",
+                "status": "sold",
+                "purchase_price": 5000.0,
+                "current_value": 5800.0,
+                "allocation_mode": "exif",
+            },
+            snap,
+        )
+        self.assertAlmostEqual(sold_app["net_depreciation"], -800.0)
+        self.assertAlmostEqual(sold_app["retention_rate"], 1.16)
+        self.assertAlmostEqual(sold_app["net_cost_per_shot"], -2.0)
+        self.assertAlmostEqual(sold_app["net_cost_per_keeper"], -8.0)
+
+        unvalued = evaluate_item_metrics(
+            {
+                "id": "exif_lens:LensC",
+                "name": "LensC",
+                "source": "exif_lens",
+                "exif_key": "LensC",
+                "category": "lens",
+                "status": "owned",
+                "purchase_price": 6000.0,
+                "current_value": None,
+                "allocation_mode": "exif",
+            },
+            snap,
+        )
+        self.assertAlmostEqual(unvalued["gross_cost_per_shot"], 30.0)
+        self.assertIsNone(unvalued["net_depreciation"])
+        self.assertIsNone(unvalued["net_cost_per_shot"])
+        self.assertIsNone(unvalued["retention_rate"])
+
+        zero_shots = evaluate_item_metrics(
+            {
+                "id": "exif_camera:ZeroCam",
+                "name": "ZeroCam",
+                "source": "exif_camera",
+                "exif_key": "ZeroCam",
+                "category": "camera",
+                "status": "owned",
+                "purchase_price": 3000.0,
+                "current_value": 2500.0,
+                "allocation_mode": "exif",
+            },
+            snap,
+        )
+        self.assertIsNone(zero_shots["gross_cost_per_shot"])
+        self.assertIsNone(zero_shots["net_cost_per_shot"])
+
+    def test_holding_duration_short_hold_and_invalid_date_guards(self) -> None:
+        from datetime import date
+        from src.gear_ledger import evaluate_item_metrics
+
+        as_of = date(2026, 6, 20)
+        base = {
+            "id": "manual:x",
+            "name": "Lamp",
+            "source": "manual",
+            "category": "lighting",
+            "status": "owned",
+            "purchase_price": 3650.0,
+            "current_value": 2920.0,
+            "allocation_mode": "global",
+        }
+        short = evaluate_item_metrics({**base, "purchase_date": "2026-06-11"}, None, as_of_date=as_of)
+        self.assertEqual(short["held_days"], 10)
+        self.assertAlmostEqual(short["daily_cost"], 730.0 / 10.0)
+        self.assertIsNone(short["annualized_depreciation_rate"])
+
+        future = evaluate_item_metrics({**base, "purchase_date": "2026-06-25"}, None, as_of_date=as_of)
+        self.assertEqual(future["held_days"], 1)
+
+        year_hold = evaluate_item_metrics({**base, "purchase_date": "2025-06-21"}, None, as_of_date=as_of)
+        self.assertEqual(year_hold["held_days"], 365)
+        self.assertAlmostEqual(year_hold["annualized_depreciation_rate"], 730.0 / 3650.0)
+
+        bad_date = evaluate_item_metrics({**base, "purchase_date": "2026-99-99"}, None, as_of_date=as_of)
+        self.assertIsNone(bad_date["held_days"])
+        self.assertIsNone(bad_date["daily_cost"])
+
+        sold_hold = evaluate_item_metrics(
+            {**base, "status": "sold", "purchase_date": "2026-01-01", "sold_date": "2026-01-31"},
+            None,
+            as_of_date=as_of,
+        )
+        self.assertEqual(sold_hold["held_days"], 31)
+
+    def test_non_exif_allocation_modes_and_no_double_counting_portfolio(self) -> None:
+        from datetime import date
+        from src.gear_ledger import evaluate_ledger_portfolio
+
+        as_of = date(2026, 1, 10)
+        snapshot = {
+            "totals": {"folded": {"shots": 1000, "keepers": 200}, "raw": {"shots": 1500, "keepers": 220}},
+            "cameras": {"Body": {"folded_shots": 1000, "folded_keepers": 200, "raw_shots": 1500, "raw_keepers": 220}},
+            "lenses": {"Lens": {"folded_shots": 500, "folded_keepers": 100, "raw_shots": 700, "raw_keepers": 110}},
+        }
+        ledger = {
+            "version": 1,
+            "currency": "¥",
+            "ignored_exif_keys": [],
+            "items": [
+                {
+                    "id": "exif_camera:Body",
+                    "name": "Body",
+                    "source": "exif_camera",
+                    "exif_key": "Body",
+                    "category": "camera",
+                    "status": "owned",
+                    "purchase_price": 10000.0,
+                    "current_value": 8000.0,
+                    "purchase_date": "2026-01-01",
+                    "allocation_mode": "exif",
+                },
+                {
+                    "id": "exif_lens:Lens",
+                    "name": "Lens",
+                    "source": "exif_lens",
+                    "exif_key": "Lens",
+                    "category": "lens",
+                    "status": "owned",
+                    "purchase_price": 5000.0,
+                    "current_value": 4500.0,
+                    "purchase_date": "2026-01-01",
+                    "allocation_mode": "exif",
+                },
+                {
+                    "id": "manual:light1",
+                    "name": "AD300Pro",
+                    "source": "manual",
+                    "exif_key": "",
+                    "category": "lighting",
+                    "status": "owned",
+                    "purchase_price": 2000.0,
+                    "current_value": 1500.0,
+                    "purchase_date": "2026-01-01",
+                    "allocation_mode": "global",
+                },
+                {
+                    "id": "manual:mod1",
+                    "name": "Softbox",
+                    "source": "manual",
+                    "exif_key": "",
+                    "category": "modifier",
+                    "status": "owned",
+                    "purchase_price": 500.0,
+                    "current_value": 300.0,
+                    "purchase_date": "2026-01-01",
+                    "allocation_mode": "linked_exif",
+                    "linked_exif_keys": ["lens:Lens"],
+                },
+                {
+                    "id": "manual:tripod1",
+                    "name": "Carbon Tripod",
+                    "source": "manual",
+                    "exif_key": "",
+                    "category": "support",
+                    "status": "owned",
+                    "purchase_price": 300.0,
+                    "current_value": None,
+                    "purchase_date": "2026-01-01",
+                    "allocation_mode": "custom_shots",
+                    "custom_shots": 100,
+                    "custom_keepers": 0,
+                },
+            ],
+        }
+
+        res = evaluate_ledger_portfolio(ledger, snapshot, mode="folded", as_of_date=as_of)
+        s = res["summary"]
+        self.assertAlmostEqual(s["owned_purchase_sum"], 17800.0)
+        self.assertAlmostEqual(s["owned_current_sum"], 14300.0)
+        self.assertAlmostEqual(s["paired_purchase_sum"], 17500.0)
+        self.assertAlmostEqual(s["paired_net_dep"], 3200.0)
+        self.assertEqual(s["missing_valuation_count"], 1)
+        self.assertAlmostEqual(s["overall_retention_rate"], 14300.0 / 17500.0)
+        self.assertAlmostEqual(s["gross_cost_per_shot"], 17.8)
+        self.assertAlmostEqual(s["net_cost_per_shot"], 3.2)
+        self.assertAlmostEqual(s["net_cost_per_keeper"], 16.0)
+        # Body(200) + Lens(50) + Light(50) + Softbox(20) = 320/day (Tripod has None current_value)
+        self.assertAlmostEqual(s["portfolio_daily_cost"], 320.0)
+
+        items_by_id = {it["id"]: it for it in res["items"]}
+        self.assertEqual(items_by_id["manual:mod1"]["shots"], 500)
+        self.assertAlmostEqual(items_by_id["manual:mod1"]["net_cost_per_shot"], 0.4)
+        self.assertEqual(items_by_id["manual:tripod1"]["shots"], 100)
+        self.assertAlmostEqual(items_by_id["manual:tripod1"]["gross_cost_per_shot"], 3.0)
+        self.assertIsNone(items_by_id["manual:tripod1"]["gross_cost_per_keeper"])
+
+        lens_only = evaluate_ledger_portfolio(ledger, snapshot, mode="folded", category_filter="lens", as_of_date=as_of)
+        self.assertAlmostEqual(lens_only["summary"]["gross_cost_per_shot"], 5.0)
+
+
 if __name__ == "__main__":
     unittest.main()
