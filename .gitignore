@@ -3,6 +3,8 @@ cache/
 output/
 config.local.json
 user_aliases.json
+gear_ledger.json
+gear_usage_snapshot.json
 *.log
 
 # Third-party binaries

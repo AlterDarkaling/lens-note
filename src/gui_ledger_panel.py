@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -12,6 +13,7 @@ from PySide6 import QtCore, QtWidgets
 from .app_paths import (
     get_aliases_path,
     get_cache_path,
+    get_config_path,
     get_gear_ledger_path,
     get_gear_snapshot_path,
     get_gear_template_path,
@@ -400,7 +402,23 @@ class GearLedgerPage(QtWidgets.QWidget):
         if snap is not None:
             return snap
         norm = normalizer or self._load_normalizer()
-        return build_snapshot_from_exif_cache(get_cache_path(self.project_root), norm)
+        cfg_roots: list[Path] = []
+        cfg_excludes: list[str] = []
+        cfg_path = get_config_path(self.project_root)
+        if cfg_path.is_file():
+            try:
+                cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+                if isinstance(cfg, dict):
+                    cfg_roots = [Path(str(r)) for r in (cfg.get("PhotoRoots") or []) if str(r).strip()]
+                    cfg_excludes = [str(x) for x in (cfg.get("ExcludeFolders") or []) if str(x).strip()]
+            except Exception:
+                pass
+        return build_snapshot_from_exif_cache(
+            get_cache_path(self.project_root),
+            norm,
+            photo_roots=cfg_roots or None,
+            exclude_folders=cfg_excludes or None,
+        )
 
     def refresh_from_disk(self, normalizer: Optional[GearNormalizer] = None) -> None:
         self.ledger = load_gear_ledger(get_gear_ledger_path(self.project_root))

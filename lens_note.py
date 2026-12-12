@@ -16,6 +16,7 @@ from src.app_paths import (
     get_cache_path,
     get_config_path,
     get_gear_snapshot_path,
+    get_gear_template_path,
     get_output_dir,
     get_template_path,
     get_user_aliases_path,
@@ -157,6 +158,7 @@ def run_build(
 def run_smoke_test(out_json: Path, explicit_exiftool: Optional[str] = None) -> int:
     """Verify bundled resources and ExifTool without launching GUI or needing a console."""
     tpl_ok = get_template_path(PROJECT_ROOT).is_file()
+    gear_tpl_ok = get_gear_template_path(PROJECT_ROOT).is_file()
     aliases_ok = get_aliases_path(PROJECT_ROOT).is_file()
     et_path = resolve_exiftool(explicit_exiftool, PROJECT_ROOT)
     et_ok = False
@@ -180,6 +182,7 @@ def run_smoke_test(out_json: Path, explicit_exiftool: Optional[str] = None) -> i
         "version": APP_VERSION,
         "frozen": is_frozen(),
         "template_exists": tpl_ok,
+        "gear_template_exists": gear_tpl_ok,
         "aliases_exists": aliases_ok,
         "exiftool_ok": et_ok,
         "exiftool_path": et_path or "",
@@ -187,7 +190,7 @@ def run_smoke_test(out_json: Path, explicit_exiftool: Optional[str] = None) -> i
     }
     out_json.parent.mkdir(parents=True, exist_ok=True)
     out_json.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    return 0 if (tpl_ok and aliases_ok and et_ok) else 1
+    return 0 if (tpl_ok and gear_tpl_ok and aliases_ok and et_ok) else 1
 
 
 def interactive_menu(args: argparse.Namespace) -> int:

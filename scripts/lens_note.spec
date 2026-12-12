@@ -9,6 +9,7 @@ PROJECT_ROOT = Path(SPECPATH).parent
 
 datas = [
     (str(PROJECT_ROOT / "templates" / "report_template.html"), "templates"),
+    (str(PROJECT_ROOT / "templates" / "gear_report_template.html"), "templates"),
     (str(PROJECT_ROOT / "gear_aliases.json"), "."),
 ]
 

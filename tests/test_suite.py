@@ -1419,6 +1419,7 @@ class TestEntrypointAndSmoke(unittest.TestCase):
             self.assertEqual(rc, 0)
             payload = json.loads(out_json.read_text(encoding="utf-8"))
             self.assertTrue(payload["template_exists"])
+            self.assertTrue(payload["gear_template_exists"])
             self.assertTrue(payload["aliases_exists"])
             self.assertTrue(payload["exiftool_ok"])
             self.assertEqual(payload["exiftool_version"], "13.00")
@@ -1473,6 +1474,7 @@ class TestPackagingSpec(unittest.TestCase):
         self.assertTrue(spec_path.is_file(), "scripts/lens_note.spec missing")
         spec_text = spec_path.read_text(encoding="utf-8")
         self.assertIn("report_template.html", spec_text)
+        self.assertIn("gear_report_template.html", spec_text)
         self.assertIn("gear_aliases.json", spec_text)
         for mod in (
             "PySide6.QtWebEngineCore",

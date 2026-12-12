@@ -63,7 +63,12 @@ def _verify_built_smoke(exe_path: Path) -> None:
         if proc.returncode != 0 or not smoke_json.is_file():
             raise RuntimeError(f"Smoke test failed (rc={proc.returncode}): {proc.stderr or proc.stdout}")
         data = json.loads(smoke_json.read_text(encoding="utf-8"))
-        if not (data.get("template_exists") and data.get("aliases_exists") and data.get("exiftool_ok")):
+        if not (
+            data.get("template_exists")
+            and data.get("gear_template_exists")
+            and data.get("aliases_exists")
+            and data.get("exiftool_ok")
+        ):
             raise RuntimeError(f"Smoke test reported incomplete bundle: {data}")
         print(f"[SMOKE OK] {data}")
 
