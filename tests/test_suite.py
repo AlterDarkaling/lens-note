@@ -2150,5 +2150,113 @@ class TestGearReportHtml(unittest.TestCase):
             self.assertNotIn("purchase_price", main_html)
 
 
+class TestGuiLedgerPanel(unittest.TestCase):
+    def test_gear_ledger_page_sync_add_lighting_edit_and_export_html(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6 import QtWidgets
+        from src.app_paths import get_gear_ledger_path, get_gear_snapshot_path
+        from src.gear_ledger import load_gear_ledger, save_gear_snapshot
+        from src.gui_ledger_panel import GearLedgerPage
+        from src.gui_qt import resolve_theme_palette
+
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "templates").mkdir()
+            shutil.copy2(PROJECT_ROOT / "templates" / "gear_report_template.html", root / "templates" / "gear_report_template.html")
+            shutil.copy2(PROJECT_ROOT / "gear_aliases.json", root / "gear_aliases.json")
+
+            snapshot = {
+                "version": 1,
+                "scanned_at": "2026-12-12 20:00:00",
+                "roots": [str(root / "2026")],
+                "source_mode": "scan",
+                "totals": {"folded": {"shots": 400, "keepers": 80}, "raw": {"shots": 500, "keepers": 90}},
+                "cameras": {"Sony α7 IV": {"gear_type": "camera", "raw_shots": 500, "raw_keepers": 90, "folded_shots": 400, "folded_keepers": 80}},
+                "lenses": {"Sony FE 35mm f/1.4 GM": {"gear_type": "camera", "raw_shots": 300, "raw_keepers": 60, "folded_shots": 250, "folded_keepers": 55}},
+            }
+            save_gear_snapshot(get_gear_snapshot_path(root), snapshot)
+
+            opened_paths: list[Path] = []
+            page = GearLedgerPage(
+                project_root=root,
+                open_browser_fn=lambda p: opened_paths.append(p),
+                lang="zh",
+            )
+            page.apply_theme(resolve_theme_palette("amber_dark"))
+            # First open auto-synced initial 2 snapshot items cleanly without needing extra click
+            self.assertEqual(page.table.rowCount(), 2)
+            # Adding a new lens to snapshot and clicking Sync picks up only newly discovered gear
+            snapshot["lenses"]["Sony FE 85mm f/1.4 GM"] = {
+                "gear_type": "camera",
+                "raw_shots": 100,
+                "raw_keepers": 30,
+                "folded_shots": 90,
+                "folded_keepers": 28,
+            }
+            save_gear_snapshot(get_gear_snapshot_path(root), snapshot)
+            sync_counts = page.sync_from_snapshot()
+            self.assertEqual(sync_counts["added"], 1)
+            self.assertEqual(page.table.rowCount(), 3)
+
+            page.add_manual_item(
+                {
+                    "name": "Aputure Amaran 100d",
+                    "category": "lighting",
+                    "status": "owned",
+                    "purchase_price": 1200.0,
+                    "current_value": 800.0,
+                    "purchase_date": "2026-01-01",
+                    "allocation_mode": "global",
+                    "notes": "Key light",
+                }
+            )
+            self.assertEqual(page.table.rowCount(), 4)
+            persisted = load_gear_ledger(get_gear_ledger_path(root))
+            self.assertEqual(len(persisted["items"]), 4)
+
+            out_html = page.export_gear_html(open_after=True)
+            self.assertTrue(out_html.is_file())
+            self.assertIn("Aputure Amaran 100d", out_html.read_text(encoding="utf-8"))
+            self.assertEqual(opened_paths, [out_html])
+            page.close()
+            app.processEvents()
+
+    def test_edit_gear_asset_dialog_validates_dates_prices_and_allocation(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6 import QtWidgets
+        from src.gui_ledger_panel import EditGearAssetDialog
+
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        dlg = EditGearAssetDialog(
+            item={
+                "id": "manual:test1",
+                "name": "Godox V1",
+                "source": "manual",
+                "category": "lighting",
+                "status": "owned",
+                "purchase_price": 1400.0,
+                "current_value": 950.0,
+                "purchase_date": "2025-05-01",
+                "allocation_mode": "global",
+            },
+            exif_choices=[("camera:Sony α7 IV", "Sony α7 IV"), ("lens:Sony FE 35mm f/1.4 GM", "Sony FE 35mm f/1.4 GM")],
+            lang="en",
+        )
+        dlg.status_combo.setCurrentIndex(1)  # sold
+        dlg.sold_date_edit.setText("2026-06-01")
+        dlg.alloc_combo.setCurrentIndex(2)  # custom_shots
+        dlg.custom_shots_edit.setText("250")
+        dlg.custom_keepers_edit.setText("45")
+        data = dlg.result_data()
+        self.assertEqual(data["status"], "sold")
+        self.assertEqual(data["sold_date"], "2026-06-01")
+        self.assertEqual(data["allocation_mode"], "custom_shots")
+        self.assertEqual(data["custom_shots"], 250)
+        self.assertEqual(data["custom_keepers"], 45)
+        dlg.close()
+        app.processEvents()
+
+
 if __name__ == "__main__":
     unittest.main()
