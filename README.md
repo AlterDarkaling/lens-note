@@ -1,63 +1,108 @@
-# lens-note (镜头笔记)
+# lens-note
 
-[English](README.md) | [简体中文](README.zh-CN.md)
+<p align="center">
+  <strong>Find out which lenses actually deliver your keepers — and how much every shutter click really costs.</strong>
+</p>
 
-**lens-note** is a 100% offline, zero-dependency photography data retrospective generator built with **Python 3 (stdlib only) + ExifTool**. Point it at one or multiple photo folders (e.g. `2025` and `2026`), and it generates a single portable HTML dashboard analyzing your **focal length habits, keeper rates (star ratings), lens ROI, shooting rhythm, and golden hour performance**.
+<p align="center">
+  <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="../../releases">Download Latest Release</a>
+</p>
 
-## Why lens-note?
+**lens-note** is a desktop + browser photography retrospective and gear asset tracker. Point it at your photo folders to generate an **interactive HTML shooting recap** and open a **local Gear Asset & Cost Workbench** right in your browser.
 
-- **Keeper Rate First (not just shutter counts)**: Measures which camera, lens, focal length, and shoot actually produce your **star-rated / picked** keepers.
-- **Precision Burst Folding (one-click toggle)**: Uses hardware EXIF drive mode (`ReleaseMode`/`ContinuousDrive`), `SequenceNumber`, `BurstUUID`, AEB bracketing, and sub-second fallback (`<=0.65s`) to fold true bursts into 1 composition (inheriting max star/pick) without misclassifying normal single shots.
-- **RAW + JPG Deduplication**: Pairs `DSC00001.JPG` + `DSC00001.ARW` + `DSC00001.xmp` in the same folder into **1 logical photo**, never double-counting shutters.
-- **Multi-Software Rating Fusion (Read-Only)**: Combines embedded EXIF/XMP ratings, `.xmp` sidecars, and local catalogs from **Lightroom Classic** (`.lrcat`), **Capture One**, **PixCake**, **PixPretty**, and **Luminar Neo**.
-- **Multi-Root & Interference Isolation**: Combine `2025/` and `2026/` while ignoring sibling unrelated folders and excluding `Lightroom/`, `backups/`, `CLIP/`, `.git/`, etc.
-- **5 Auto-Hiding Gear Types & 7 Standard FOV Tiers**: Supports **Camera / Drone / Gimbal (e.g. Osmo Pocket 3) / Action Cam / Phone** (auto-hiding unused types), 7 industry-standard 35mm-eq focal length tiers (`≤20` / `21-30` / `31-44` / `45-64` / `65-115` / `116-250` / `>250`), plus lens drill-down to inspect any zoom lens's internal focal heatmap.
-- **Lens Active-Period Usage & Service Timeline**: Measures true active-day attendance (`first shot → last shot` span against same-gear shooting days) alongside in-period shot share, auto-tags gear status (`Workhorse` / `New Gear` / `Active` / `Low Usage` / `Inactive` / `1-Day Trial`), and renders a swimlane timeline of your gear evolution.
-- **100% Offline Single-File HTML**: Pure inline SVG & Canvas charts, **Darkroom / Archival Paper** dual themes, live **EN / 中文** toggle, and 2x **PNG share card export**.
-- **Parallel Incremental EXIF Cache**: Scans with multi-worker ExifTool batches and caches by `(path, mtime, size)` so subsequent updates take seconds. Never writes to your photo folders.
+---
+
+## Screenshots
+
+### 1. Photography Data Recap
+> Track keeper rates, annual shooting heatmaps, focal length habits, and a lens "Workhorse vs. Dust-Collector" quadrant with Darkroom / Archival Paper themes and PNG share card export.
+
+![Photography Data Recap](docs/screenshots/shooting-recap.png)
+
+### 2. Gear Asset & Cost Workbench
+> Browser-based asset ledger: track purchase prices, current values, and resale recovery with retention leaderboards, an exploded asset-mix donut, efficiency quadrant, and a unified multi-select filter rail.
+
+![Gear Asset & Cost Workbench](docs/screenshots/gear-workbench.png)
+
+---
+
+## Features
+
+### Shooting Recap
+- **Keeper Rate First**: Combines star ratings and pick flags to reveal which camera, lens, focal length, and shoot truly produce your best work.
+- **Burst Folding & RAW+JPG Deduplication**: Automatically folds continuous bursts and AEB brackets into 1 logical composition (with a one-click toggle back to raw shutter counts) and deduplicates `RAW + JPG + XMP` pairs.
+- **Multi-Software Rating Sync**: Reads embedded EXIF/XMP ratings, `.xmp` sidecars, and local catalogs from **Lightroom Classic** (`.lrcat`), **Capture One**, **PixCake**, **PixPretty**, and **Luminar Neo**.
+- **Multi-Year & Multi-Device**: Combine multiple folders (e.g. `2025` + `2026`) across cameras, drones, gimbals (e.g. Osmo Pocket 3), action cams, and phones, with zoom-lens focal heatmaps.
+- **Portable Single-File HTML**: Works offline with **Darkroom / Archival Paper** themes, **EN / 中文** toggle, and 2x **PNG share card export**.
+
+### Gear Asset & Cost Workbench
+- **Browser Inline Ledger**: Scan your library in the desktop launcher, then edit purchase prices, current/resale values, dates (`yyyymmdd` auto-formatted to `YYYY/MM/DD`), and notes directly in your browser.
+- **Cost-per-Shot & Depreciation**: Calculates total invested, current value, recovered cash, net depreciation, daily burn rate, and **gross / net cost per shot** (or **per keeper**).
+- **Leaderboards & Charts**: Includes **Top Retention**, **Best Cost/Shot**, **Depreciation Watchlist**, an adaptive **Asset Mix Donut**, and an **Efficiency Quadrant**.
+- **Non-EXIF Gear Support**: Manually track lights, modifiers, tripods, and filters, attributing their cost to a linked camera/lens, across the whole library, or by custom shot estimates.
+- **Unified Right-Side Multi-Select Filters**: Filter by keyword, status, multi-select categories, and source — updating KPIs, leaderboards, charts, and the ledger table in sync. Includes one-click amount masking and standalone HTML snapshot export.
+
+---
 
 ## Quick Start
 
-### Option 1: Portable Desktop App (Recommended — GitHub Releases)
+### Option 1: Portable Desktop App (Recommended)
 
 Download the archive for your OS from [**GitHub Releases**](../../releases) (Python and ExifTool are pre-bundled — extract and run):
 
-- **Windows (`windows-x64.zip`)**: Extract and double-click `lens-note\LensNote.exe` (or drag photo folders directly onto the window or `.exe`).
-- **macOS Apple Silicon (`macos-arm64.zip`)**: Extract `LensNote.app` into `/Applications`. On first launch of an unsigned build, **Right-click → Open** or run `xattr -cr /Applications/LensNote.app`.
-- **Linux (`linux-x64.tar.gz`)**: Extract and run `./lens-note/LensNote`.
+1. **Windows (`windows-x64.zip`)**: Extract and double-click `lens-note\LensNote.exe`, then drag your photo folders into the window.
+2. **macOS Apple Silicon (`macos-arm64.zip`)**: Extract `LensNote.app` into `/Applications`. On first launch of an unsigned build, **Right-click → Open** or run `xattr -cr /Applications/LensNote.app`.
+3. **Linux (`linux-x64.tar.gz`)**: Extract and run `./lens-note/LensNote`.
 
-Generated HTML reports are saved to `~/Documents/lens-note` (or `output\` when running from source) and open automatically in your default browser.
+> Generated HTML reports are saved to `~/Documents/lens-note` (or `output/` when running from source) and open automatically in your default browser.
 
-### Option 2: Run from Source (Zero-Dependency CLI or Optional Qt GUI)
+### Option 2: Run from Source
 
 1. Ensure **Python 3.9+** is installed.
-2. **CLI / Drag & Drop (0 pip dependencies)**: Drag photo folders onto `Start-LensNote.bat`, or run `python lens_note.py "D:\Photos\2025" "D:\Photos\2026"` (or `--cli` for the interactive menu).
-3. **Desktop GUI from source**: Install optional UI dependencies and run:
+2. **Zero-dependency CLI**: Drag photo folders onto `Start-LensNote.bat`, or run:
+   ```bash
+   python lens_note.py "D:\Photos\2025" "D:\Photos\2026"
+   ```
+3. **Desktop GUI from source**:
+   ```bash
+   pip install -r requirements-build.txt
+   python lens_note.py --gui
+   ```
+
+---
+
+## CLI & Development
+
+<details>
+<summary>Expand CLI flags, packaging, and test commands</summary>
 
 ```bash
-pip install -r requirements-build.txt
-python lens_note.py --gui
-```
-
-## CLI & Packaging Usage
-
-```bash
-# Multi-year combined recap (zero-dependency CLI)
+# Multi-year combined recap
 python lens_note.py "D:\Photos\2025" "D:\Photos\2026"
 
-# Skip reading photo software DBs (embedded & .xmp only)
+# Skip photo software DBs (embedded & .xmp ratings only)
 python lens_note.py "D:\Photos\2026" --no-db
 
 # Force full EXIF rescan
 python lens_note.py "D:\Photos\2026" --no-cache
 
+# Launch the Gear Workbench browser server directly
+python lens_note.py --gear-web
+
+# Interactive CLI menu
+python lens_note.py --cli
+
 # Build portable desktop archive locally
 pip install -r requirements-build.txt
-python scripts/build_release.py --version v1.1.0
+python scripts/build_release.py --version v1.2.0
 
-# Run isolated automated tests
+# Run automated tests
 python -m unittest discover -s tests -v
 ```
+
+</details>
+
+---
 
 ## License
 

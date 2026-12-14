@@ -2038,7 +2038,7 @@ function renderFilterRail(pf) {
     onClick: () => { state.ui.statusFilter = "all"; state.ui.catFilters.clear(); state.ui.sourceFilter = "all"; state.ui.query = ""; renderAll(); }
   }, tr("clearFilters")) : null;
 
-  rail.replaceChildren(
+  const nodes = [
     h("div", { class: "filter-head" },
       h("span", { class: "filter-title" }, tr("filterPanelTitle")),
       h("span", { class: "filter-count num", id: "filterCountPill" }, tr("filterMatched")(pf.rows.length, allItems.length))
@@ -2047,8 +2047,9 @@ function renderFilterRail(pf) {
     h("div", { class: "filter-sec" }, h("span", { class: "filter-sec-lbl" }, tr("filterStatusLbl")), statusSeg),
     h("div", { class: "filter-sec" }, h("span", { class: "filter-sec-lbl" }, tr("filterCatLbl")), catChips),
     h("div", { class: "filter-sec" }, h("span", { class: "filter-sec-lbl" }, tr("filterSrcLbl")), srcSeg),
-    resetBtn
-  );
+  ];
+  if (resetBtn) nodes.push(resetBtn);
+  rail.replaceChildren(...nodes);
 }
 
 function renderToolbar(pf) {
@@ -2555,7 +2556,9 @@ function renderDrawer(focusField = null) {
     foot.appendChild(warnEl);
   }
 
-  drawerEl.replaceChildren(head, body, foot.children.length ? foot : null);
+  const drawerNodes = [head, body];
+  if (foot.children.length) drawerNodes.push(foot);
+  drawerEl.replaceChildren(...drawerNodes);
   if (focusField === "sold_date") setTimeout(() => fSoldDate.focus(), 20);
 }
 
@@ -2587,7 +2590,9 @@ function openIgnoredModal() {
       dlg.close(); renderAll();
     } }, tr("btnRestoreAll"))
   ) : null;
-  dlg.replaceChildren(head, body, foot);
+  const dlgNodes = [head, body];
+  if (foot) dlgNodes.push(foot);
+  dlg.replaceChildren(...dlgNodes);
   if (!dlg.open) dlg.showModal();
 }
 
