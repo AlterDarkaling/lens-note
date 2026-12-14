@@ -2320,6 +2320,14 @@ if _HAS_PYSIDE6:
             out_dir.mkdir(parents=True, exist_ok=True)
             open_path_in_os(out_dir)
 
+        def closeEvent(self, event: QtGui.QCloseEvent) -> None:
+            if hasattr(self, "ledger_page") and hasattr(self.ledger_page, "shutdown_server"):
+                try:
+                    self.ledger_page.shutdown_server()
+                except Exception:
+                    pass
+            super().closeEvent(event)
+
 else:
     LensNoteMainWindow = None  # type: ignore[assignment,misc]
 

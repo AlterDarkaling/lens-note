@@ -26,6 +26,7 @@ from src.app_paths import (
 from src.exif_scanner import DEFAULT_EXCLUDE_DIRS, aggregate_gear_usage_snapshot, scan_libraries
 from src.exiftool_setup import _subprocess_run_kwargs, install_exiftool, resolve_exiftool
 from src.gear_normalizer import GearNormalizer
+from src.gear_web_server import GearWebServer
 from src.gui_qt import launch_qt_gui
 from src.i18n import detect_default_lang, t
 from src.report_builder import build_html_report, make_output_filename
@@ -231,6 +232,7 @@ def interactive_menu(args: argparse.Namespace) -> int:
         print(t(lang, "menu_opt_3"))
         print(t(lang, "menu_opt_4"))
         print(t(lang, "menu_opt_5"))
+        print(t(lang, "menu_opt_6"))
         if not et:
             print(t(lang, "menu_opt_i"))
         print(t(lang, "menu_opt_l"))
@@ -259,6 +261,8 @@ def interactive_menu(args: argparse.Namespace) -> int:
                 auto_open=not args.no_open,
             )
             input(t(lang, "press_enter"))
+        elif choice == "6":
+            run_gear_web(lang=lang, theme=str(cfg.get("Theme") or "auto"), auto_open=not args.no_open)
         elif choice == "2":
             raw = input(t(lang, "prompt_add_root") + ": ").strip().strip('"')
             if raw:
@@ -309,6 +313,25 @@ def interactive_menu(args: argparse.Namespace) -> int:
             print(t(lang, "menu_invalid", choice))
 
 
+def run_gear_web(lang: str, theme: str = "auto", auto_open: bool = True) -> int:
+    """Run local HTTP Gear Workbench server in foreground until interrupted."""
+    srv = GearWebServer(project_root=PROJECT_ROOT, default_lang=lang, default_theme=theme)
+    url = srv.start()
+    print(t(lang, "gear_web_started", url))
+    if auto_open:
+        webbrowser.open(url)
+    try:
+        while True:
+            threading_event = __import__("threading").Event()
+            threading_event.wait(3600)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.stop()
+        print(t(lang, "gear_web_stopped"))
+    return 0
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     _ensure_stdio()
     try:
@@ -329,6 +352,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--update-gear-snapshot", action="store_true", help="Update gear asset usage snapshot even for custom roots")
     parser.add_argument("--install-exiftool", action="store_true", help="Download and install ExifTool into tools/")
     parser.add_argument("--gui", action="store_true", help="Launch PySide6 desktop GUI")
+    parser.add_argument("--gear-web", action="store_true", help="Launch localhost browser Gear Workbench server")
     parser.add_argument("--cli", action="store_true", help="Launch interactive terminal menu")
     parser.add_argument("--smoke-test", metavar="PATH", help="Write bundled self-check status JSON and exit")
     parser.add_argument("--version", action="store_true", help="Print version and exit")
@@ -352,6 +376,13 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     if args.cli:
         return interactive_menu(args)
+
+    if args.gear_web:
+        return run_gear_web(
+            lang=lang,
+            theme=str(cfg.get("Theme") or "auto"),
+            auto_open=not args.no_open,
+        )
 
     if args.gui or is_frozen():
         initial_dirs = [r.strip('"') for r in (args.roots or []) if Path(r.strip('"')).is_dir()]

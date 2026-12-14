@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import math
+import os
 import uuid
 from datetime import date, datetime
 from pathlib import Path
@@ -54,10 +55,20 @@ def _parse_iso_date(val: Any) -> Optional[date]:
     s = str(val or "").strip()
     if not s:
         return None
-    try:
-        return datetime.strptime(s, "%Y-%m-%d").date()
-    except ValueError:
-        return None
+    for fmt in ("%Y/%m/%d", "%Y-%m-%d", "%Y%m%d"):
+        try:
+            return datetime.strptime(s, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def _normalize_date_str(val: Any) -> str:
+    s = str(val or "").strip()
+    if not s:
+        return ""
+    parsed = _parse_iso_date(s)
+    return parsed.strftime("%Y/%m/%d") if parsed is not None else s
 
 
 def normalize_ledger_item(raw: dict[str, Any]) -> dict[str, Any]:
@@ -98,14 +109,15 @@ def normalize_ledger_item(raw: dict[str, Any]) -> dict[str, Any]:
         "status": status,
         "purchase_price": _clean_price(raw.get("purchase_price")),
         "current_value": _clean_price(raw.get("current_value")),
-        "purchase_date": str(raw.get("purchase_date") or "").strip(),
-        "sold_date": str(raw.get("sold_date") or "").strip() if status == "sold" else "",
+        "purchase_date": _normalize_date_str(raw.get("purchase_date")),
+        "sold_date": _normalize_date_str(raw.get("sold_date")) if status == "sold" else "",
         "allocation_mode": alloc,
         "linked_exif_keys": linked,
         "custom_shots": _clean_nonneg_int(raw.get("custom_shots")),
         "custom_keepers": _clean_nonneg_int(raw.get("custom_keepers")),
         "notes": str(raw.get("notes") or "").strip(),
         "gear_type": str(raw.get("gear_type") or "").strip(),
+        "ignored": bool(raw.get("ignored", False)),
     }
 
 
@@ -144,7 +156,17 @@ def save_gear_ledger(path: Path, ledger: dict[str, Any]) -> None:
         "ignored_exif_keys": sorted({str(x).strip() for x in (ledger.get("ignored_exif_keys") or []) if str(x).strip()}),
         "items": [normalize_ledger_item(it) for it in (ledger.get("items") or [])],
     }
-    p.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp = p.with_name(f"{p.name}.{uuid.uuid4().hex[:6]}.tmp")
+    try:
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(str(tmp), str(p))
+    except Exception:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+        raise
 
 
 def load_gear_snapshot(path: Path) -> Optional[dict[str, Any]]:
@@ -308,7 +330,7 @@ def sync_snapshot_to_ledger(
 
 
 def ignore_exif_item(ledger: dict[str, Any], item_id: str) -> dict[str, Any]:
-    """Remove item from active list and record EXIF keys in ignored_exif_keys so sync won't resurrect."""
+    """Soft-hide an EXIF item (preserving prices/notes for restore) or remove a manual item."""
     out = copy.deepcopy(ledger)
     ignored = set(str(x).strip() for x in (out.get("ignored_exif_keys") or []) if str(x).strip())
     kept: list[dict[str, Any]] = []
@@ -316,6 +338,9 @@ def ignore_exif_item(ledger: dict[str, Any], item_id: str) -> dict[str, Any]:
         if it.get("id") == item_id:
             if it.get("source") in ("exif_camera", "exif_lens"):
                 ignored.add(item_id)
+                updated_it = copy.deepcopy(it)
+                updated_it["ignored"] = True
+                kept.append(updated_it)
             continue
         kept.append(it)
     out["items"] = kept
@@ -324,13 +349,17 @@ def ignore_exif_item(ledger: dict[str, Any], item_id: str) -> dict[str, Any]:
 
 
 def restore_ignored_exif_keys(ledger: dict[str, Any], keys: Optional[list[str]] = None) -> dict[str, Any]:
-    """Clear all or selected keys from ignored_exif_keys."""
+    """Clear all or selected keys from ignored_exif_keys and un-hide preserved items."""
     out = copy.deepcopy(ledger)
     if keys is None:
+        rm: Optional[set[str]] = None
         out["ignored_exif_keys"] = []
     else:
-        rm = {str(k).strip() for k in keys}
+        rm = {str(k).strip() for k in keys if str(k).strip()}
         out["ignored_exif_keys"] = [k for k in (out.get("ignored_exif_keys") or []) if k not in rm]
+    for it in out.get("items") or []:
+        if it.get("ignored") and (rm is None or it.get("id") in rm):
+            it["ignored"] = False
     return out
 
 
@@ -468,6 +497,8 @@ def evaluate_ledger_portfolio(
     evaluated: list[dict[str, Any]] = []
 
     for it in all_raw:
+        if it.get("ignored"):
+            continue
         if status_filter in ("owned", "sold") and it["status"] != status_filter:
             continue
         if category_filter in GEAR_CATEGORIES and it["category"] != category_filter:
@@ -614,17 +645,14 @@ def _pack_mode_metrics(m: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def build_gear_report_html(
+def build_gear_payload(
     ledger: dict[str, Any],
     snapshot: Optional[dict[str, Any]],
-    template_path: Path,
-    output_path: Path,
-    default_lang: str = "zh",
     mode: str = "folded",
     as_of_date: Optional[date] = None,
     normalizer: Optional[GearNormalizer] = None,
-) -> Path:
-    """Build standalone offline HTML Gear Asset & Cost Estimator report."""
+) -> dict[str, Any]:
+    """Assemble dual-mode (folded/raw) ledger evaluation payload for both offline HTML export and local web API."""
     ref_date = as_of_date or date.today()
     eff_snap = normalize_snapshot_aliases(snapshot, normalizer) if normalizer is not None else snapshot
     folded_eval = evaluate_ledger_portfolio(ledger, eff_snap, mode="folded", as_of_date=ref_date)
@@ -639,13 +667,17 @@ def build_gear_report_html(
                 "id": f_item["id"],
                 "name": f_item["name"],
                 "source": f_item["source"],
+                "exif_key": f_item["exif_key"],
                 "category": f_item["category"],
                 "status": f_item["status"],
                 "purchase_price": f_item["purchase_price"],
                 "current_value": f_item["current_value"],
                 "purchase_date": f_item["purchase_date"],
                 "sold_date": f_item["sold_date"],
+                "allocation_mode": f_item["allocation_mode"],
                 "linked_exif_keys": f_item["linked_exif_keys"],
+                "custom_shots": f_item["custom_shots"],
+                "custom_keepers": f_item["custom_keepers"],
                 "notes": f_item["notes"],
                 "folded": _pack_mode_metrics(f_item),
                 "raw": _pack_mode_metrics(r_item),
@@ -653,8 +685,13 @@ def build_gear_report_html(
         )
 
     totals_node = (eff_snap or {}).get("totals") or {}
-    payload = {
+    cameras = sorted(k for k in ((eff_snap or {}).get("cameras") or {}).keys() if k and k != "Unknown Camera")
+    lenses = sorted(k for k in ((eff_snap or {}).get("lenses") or {}).keys() if k)
+
+    return {
         "currency": str(ledger.get("currency") or "¥").strip() or "¥",
+        "updated_at": str(ledger.get("updated_at") or ""),
+        "ignored_exif_keys": sorted({str(x).strip() for x in (ledger.get("ignored_exif_keys") or []) if str(x).strip()}),
         "default_mode": "raw" if mode == "raw" else "folded",
         "scanned_at": str((eff_snap or {}).get("scanned_at") or ""),
         "source_mode": str((eff_snap or {}).get("source_mode") or ""),
@@ -662,15 +699,69 @@ def build_gear_report_html(
             "folded": totals_node.get("folded") or {"shots": 0, "keepers": 0},
             "raw": totals_node.get("raw") or {"shots": 0, "keepers": 0},
         },
+        "available_exif_links": {
+            "cameras": cameras,
+            "lenses": lenses,
+        },
+        "summary": {
+            "folded": folded_eval["summary"],
+            "raw": raw_eval["summary"],
+        },
+        "category_breakdown": {
+            "folded": folded_eval["category_breakdown"],
+            "raw": raw_eval["category_breakdown"],
+        },
         "items": packed_items,
     }
-    json_safe = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
+
+
+def _safe_inline_json(obj: Any) -> str:
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
+
+
+def render_gear_html_string(
+    ledger: dict[str, Any],
+    snapshot: Optional[dict[str, Any]],
+    template_path: Path,
+    default_lang: str = "zh",
+    mode: str = "folded",
+    runtime: Optional[dict[str, Any]] = None,
+    as_of_date: Optional[date] = None,
+    normalizer: Optional[GearNormalizer] = None,
+) -> str:
+    """Render gear workbench/report HTML string with safely escaped inline data and runtime descriptor."""
+    payload = build_gear_payload(ledger, snapshot, mode=mode, as_of_date=as_of_date, normalizer=normalizer)
     lang_code = "en" if default_lang == "en" else "zh"
+    runtime_obj = runtime if isinstance(runtime, dict) else {"mode": "report", "token": "", "apiBase": ""}
 
     tpl = Path(template_path).read_text(encoding="utf-8")
-    html = (
-        tpl.replace("/*__GEAR_LEDGER_DATA__*/{}", f"/*__GEAR_LEDGER_DATA__*/{json_safe}")
+    return (
+        tpl.replace("/*__GEAR_LEDGER_DATA__*/{}", f"/*__GEAR_LEDGER_DATA__*/{_safe_inline_json(payload)}")
         .replace('/*__DEFAULT_LANG__*/"zh"', json.dumps(lang_code))
+        .replace('/*__GEAR_RUNTIME__*/{"mode":"report"}', f"/*__GEAR_RUNTIME__*/{_safe_inline_json(runtime_obj)}")
+    )
+
+
+def build_gear_report_html(
+    ledger: dict[str, Any],
+    snapshot: Optional[dict[str, Any]],
+    template_path: Path,
+    output_path: Path,
+    default_lang: str = "zh",
+    mode: str = "folded",
+    as_of_date: Optional[date] = None,
+    normalizer: Optional[GearNormalizer] = None,
+) -> Path:
+    """Build standalone offline HTML Gear Asset & Cost Estimator report."""
+    html = render_gear_html_string(
+        ledger=ledger,
+        snapshot=snapshot,
+        template_path=template_path,
+        default_lang=default_lang,
+        mode=mode,
+        runtime={"mode": "report", "token": "", "apiBase": ""},
+        as_of_date=as_of_date,
+        normalizer=normalizer,
     )
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)

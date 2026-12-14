@@ -2321,9 +2321,9 @@ class TestGearReportHtml(unittest.TestCase):
         from src.gear_ledger import build_gear_report_html
 
         tpl_text = get_gear_template_path(PROJECT_ROOT).read_text(encoding="utf-8")
-        self.assertIn("try { theme = localStorage.getItem", tpl_text)
-        self.assertNotIn('let theme = localStorage.getItem("ln_gear_theme")', tpl_text)
-        self.assertNotIn("${fmtMoney(", tpl_text)
+        self.assertIn('try { pref = localStorage.getItem("ln_gear_theme")', tpl_text)
+        self.assertIn('/*__GEAR_RUNTIME__*/{"mode":"report"}', tpl_text)
+        self.assertNotIn(".innerHTML", tpl_text)
 
         ledger = {
             "version": 1,
@@ -2349,7 +2349,7 @@ class TestGearReportHtml(unittest.TestCase):
 
 
 class TestGuiLedgerPanel(unittest.TestCase):
-    def test_gear_ledger_page_sync_add_lighting_edit_and_export_html(self) -> None:
+    def test_gear_ledger_launcher_sync_export_and_server_toggle(self) -> None:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PySide6 import QtWidgets
         from src.app_paths import get_gear_ledger_path, get_gear_snapshot_path
@@ -2358,6 +2358,7 @@ class TestGuiLedgerPanel(unittest.TestCase):
         from src.gui_qt import resolve_theme_palette
 
         app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        opened_paths: list[Path] = []
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "templates").mkdir()
@@ -2375,122 +2376,30 @@ class TestGuiLedgerPanel(unittest.TestCase):
             }
             save_gear_snapshot(get_gear_snapshot_path(root), snapshot)
 
-            opened_paths: list[Path] = []
             page = GearLedgerPage(
                 project_root=root,
                 open_browser_fn=lambda p: opened_paths.append(p),
                 lang="zh",
             )
             page.apply_theme(resolve_theme_palette("amber_dark"))
-            # First open auto-synced initial 2 snapshot items cleanly without needing extra click
-            self.assertEqual(page.table.rowCount(), 2)
-            # Adding a new lens to snapshot and clicking Sync picks up only newly discovered gear
-            snapshot["lenses"]["Sony FE 85mm f/1.4 GM"] = {
-                "gear_type": "camera",
-                "raw_shots": 100,
-                "raw_keepers": 30,
-                "folded_shots": 90,
-                "folded_keepers": 28,
-            }
-            save_gear_snapshot(get_gear_snapshot_path(root), snapshot)
-            sync_counts = page.sync_from_snapshot()
-            self.assertEqual(sync_counts["added"], 1)
-            self.assertEqual(page.table.rowCount(), 3)
-
-            page.add_manual_item(
-                {
-                    "name": "Aputure Amaran 100d",
-                    "category": "lighting",
-                    "status": "owned",
-                    "purchase_price": 1200.0,
-                    "current_value": 800.0,
-                    "purchase_date": "2026-01-01",
-                    "allocation_mode": "global",
-                    "notes": "Key light",
-                }
-            )
-            self.assertEqual(page.table.rowCount(), 4)
+            page._on_sync_clicked()
             persisted = load_gear_ledger(get_gear_ledger_path(root))
-            self.assertEqual(len(persisted["items"]), 4)
+            self.assertEqual(len(persisted["items"]), 2)
+            self.assertEqual(page._kpi_cards[0][2].text(), "2")
 
-            out_html = page.export_gear_html(open_after=True)
-            self.assertTrue(out_html.is_file())
-            self.assertIn("Aputure Amaran 100d", out_html.read_text(encoding="utf-8"))
-            self.assertEqual(opened_paths, [out_html])
+            with mock.patch("src.gui_ledger_panel.webbrowser.open") as m_open:
+                page._on_open_web_workbench()
+                self.assertTrue(page._server.is_running)
+                m_open.assert_called_once()
+                page._on_stop_web_workbench()
+                self.assertFalse(page._server.is_running)
+
+            page._on_generate_html()
+            self.assertTrue(page._last_html is not None and page._last_html.is_file())
+            self.assertEqual(opened_paths, [page._last_html])
+            page.shutdown_server()
             page.close()
             app.processEvents()
-
-    def test_edit_gear_asset_dialog_validates_dates_prices_and_allocation(self) -> None:
-        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-        from PySide6 import QtWidgets
-        from src.gui_ledger_panel import EditGearAssetDialog
-
-        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-        dlg = EditGearAssetDialog(
-            item={
-                "id": "manual:test1",
-                "name": "Godox V1",
-                "source": "manual",
-                "category": "lighting",
-                "status": "owned",
-                "purchase_price": 1400.0,
-                "current_value": 950.0,
-                "purchase_date": "2025-05-01",
-                "allocation_mode": "global",
-            },
-            exif_choices=[("camera:Sony α7 IV", "Sony α7 IV"), ("lens:Sony FE 35mm f/1.4 GM", "Sony FE 35mm f/1.4 GM")],
-            lang="en",
-        )
-        dlg.status_combo.setCurrentIndex(1)  # sold
-        dlg.sold_date_edit.setText("2026-06-01")
-        dlg.alloc_combo.setCurrentIndex(2)  # custom_shots
-        dlg.custom_shots_edit.setText("250")
-        dlg.custom_keepers_edit.setText("45")
-        data = dlg.result_data()
-        self.assertEqual(data["status"], "sold")
-        self.assertEqual(data["sold_date"], "2026-06-01")
-        self.assertEqual(data["allocation_mode"], "custom_shots")
-        self.assertEqual(data["custom_shots"], 250)
-        self.assertEqual(data["custom_keepers"], 45)
-        dlg.close()
-        app.processEvents()
-
-    def test_edit_gear_asset_dialog_exif_hides_allocation_and_rejects_bad_prices(self) -> None:
-        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-        from PySide6 import QtWidgets
-        from src.gui_ledger_panel import EditGearAssetDialog
-
-        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-        exif_dlg = EditGearAssetDialog(
-            item={
-                "id": "exif_camera:Sony α7 IV",
-                "name": "Sony α7 IV",
-                "source": "exif_camera",
-                "exif_key": "Sony α7 IV",
-                "category": "camera",
-                "status": "owned",
-                "purchase_price": 12000.0,
-                "current_value": 9500.0,
-            },
-            exif_choices=[("camera:Sony α7 IV", "Sony α7 IV")],
-            lang="zh",
-        )
-        exif_dlg.show()
-        app.processEvents()
-        for child in exif_dlg.findChildren(QtWidgets.QWidget):
-            if child.objectName() in ("allocCombo", "linkedCombo", "customShotsEdit", "customKeepersEdit"):
-                self.assertFalse(child.isVisible())
-        if hasattr(exif_dlg, "alloc_combo"):
-            self.assertFalse(exif_dlg.alloc_combo.isVisible())
-
-        # Invalid numeric input must trigger warning and NOT call accept()
-        exif_dlg.buy_edit.setText("1200元")
-        with mock.patch("src.gui_ledger_panel.QtWidgets.QMessageBox.warning") as m_warn:
-            exif_dlg._on_save_clicked()
-            m_warn.assert_called_once()
-        self.assertNotEqual(exif_dlg.result(), int(QtWidgets.QDialog.DialogCode.Accepted))
-        exif_dlg.close()
-        app.processEvents()
 
     def test_main_window_on_scan_done_autosyncs_new_gear_into_nonempty_ledger(self) -> None:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -2632,48 +2541,150 @@ class TestGuiLedgerPanel(unittest.TestCase):
             page.setStyleSheet(build_theme_qss(pal))
             page.apply_theme(pal)
 
-            # 1. Compact width (680x580) -> 2x2 KPI grid, name column >= 160px
+            # 1. Compact width (680x580) -> 2x2 KPI grid
             page.resize(680, 580)
             page.show()
             app.processEvents()
-            self.assertEqual(page.table.columnCount(), 7)
             self.assertEqual(page._kpi_cols, 2)
-            self.assertGreaterEqual(page.table.columnWidth(0), 160)
 
-            # 2. Default & Wide sizes (920x700 & 1320x820) + EN toggle -> 1x4 KPI grid, no H-scroll
+            # 2. Default & Wide sizes (920x700 & 1320x820) + EN/ZH toggle -> 1x4 KPI grid, non-overlapping CTAs
             for lang_code in ("zh", "en"):
-                page.apply_language(lang_code)
+                page.set_lang(lang_code)
                 for w, h in ((920, 700), (1320, 820)):
                     page.resize(w, h)
                     app.processEvents()
                     app.processEvents()
                     self.assertEqual(page._kpi_cols, 4)
-                    self.assertGreaterEqual(page.table.columnWidth(0), 180)
-                    for data_col in range(1, 6):
-                        self.assertGreaterEqual(page.table.columnWidth(data_col), 76)
-                    self.assertEqual(page.table.horizontalScrollBar().maximum(), 0)
+                    btns = [page.open_web_btn, page.stop_web_btn, page.sync_btn, page.gen_html_btn, page.open_html_btn]
+                    for b in btns:
+                        self.assertGreaterEqual(b.width(), 40)
+                        self.assertGreaterEqual(b.height(), 20)
 
-                    # No overlapping toolbar buttons & stay inside ctrl_card
-                    btns = [page.sync_btn, page.add_btn, page.restore_btn, page.currency_btn, page.open_btn, page.export_btn]
-                    for i, b1 in enumerate(btns):
-                        self.assertGreaterEqual(b1.x(), 0)
-                        for b2 in btns[i + 1 :]:
-                            self.assertFalse(b1.geometry().intersects(b2.geometry()))
-
-                    # Row height accommodates action widget & no cellWidget overlap
-                    seen_rects = []
-                    for r in range(page.table.rowCount()):
-                        cw = page.table.cellWidget(r, 6)
-                        self.assertIsNotNone(cw)
-                        self.assertLessEqual(cw.width(), page.table.columnWidth(6) + 2)
-                        self.assertGreaterEqual(page.table.rowHeight(r), cw.sizeHint().height())
-                        g = cw.geometry()
-                        for prev in seen_rects:
-                            self.assertFalse(g.intersects(prev))
-                        seen_rects.append(g)
-
+            page.shutdown_server()
             page.close()
             app.processEvents()
+
+
+class TestGearWebServer(unittest.TestCase):
+    def test_workbench_server_auth_crud_b3_restore_b5_stale_and_export(self) -> None:
+        import urllib.error
+        import urllib.request
+        from src.app_paths import get_gear_ledger_path, get_gear_snapshot_path
+        from src.gear_web_server import GearWebServer
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "templates").mkdir(parents=True, exist_ok=True)
+            shutil.copy2(PROJECT_ROOT / "templates" / "gear_report_template.html", root / "templates" / "gear_report_template.html")
+            shutil.copy2(PROJECT_ROOT / "gear_aliases.json", root / "gear_aliases.json")
+            get_gear_snapshot_path(root).write_text(
+                json.dumps(
+                    {
+                        "scanned_at": "2026-12-14 10:00:00",
+                        "source_mode": "exif_cache",
+                        "totals": {"folded": {"shots": 500, "keepers": 80}, "raw": {"shots": 600, "keepers": 90}},
+                        "cameras": {"Sony α7 IV": {"folded_shots": 500, "folded_keepers": 80, "raw_shots": 600, "raw_keepers": 90}},
+                        "lenses": {},
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            srv = GearWebServer(project_root=root, default_lang="zh")
+            url = srv.start()
+            try:
+                base = srv.base_url
+                tok = srv.token
+                self.assertIn("127.0.0.1:", base)
+                self.assertTrue(url.startswith(base))
+
+                # 1. Missing token -> 403
+                with self.assertRaises(urllib.error.HTTPError) as ctx_403:
+                    urllib.request.urlopen(f"{base}/api/state", timeout=5)
+                self.assertEqual(ctx_403.exception.code, 403)
+
+                # 2. Bad Origin on POST -> 403
+                bad_req = urllib.request.Request(
+                    f"{base}/api/ledger/sync",
+                    data=b"{}",
+                    method="POST",
+                    headers={"X-LensNote-Token": tok, "Origin": "https://evil.example", "Content-Type": "application/json"},
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx_orig:
+                    urllib.request.urlopen(bad_req, timeout=5)
+                self.assertEqual(ctx_orig.exception.code, 403)
+
+                def _api(path: str, method: str = "GET", payload: Optional[dict] = None) -> tuple[int, dict]:
+                    hdrs = {"X-LensNote-Token": tok}
+                    raw = None
+                    if payload is not None:
+                        raw = json.dumps(payload).encode("utf-8")
+                        hdrs["Content-Type"] = "application/json"
+                    req = urllib.request.Request(f"{base}{path}", data=raw, method=method, headers=hdrs)
+                    try:
+                        with urllib.request.urlopen(req, timeout=5) as resp:
+                            return resp.status, json.loads(resp.read().decode("utf-8"))
+                    except urllib.error.HTTPError as e:
+                        return e.code, json.loads(e.read().decode("utf-8"))
+
+                # 3. Sync EXIF camera
+                code, st = _api("/api/ledger/sync", "POST", {})
+                self.assertEqual(code, 200)
+                self.assertEqual(st["sync_counts"]["added"], 1)
+                ts1 = st["server"]["ledger_updated_at"]
+
+                # 4. Update price & YYYYMMDD date -> normalized to YYYY/MM/DD
+                code, st = _api(
+                    "/api/ledger/item",
+                    "POST",
+                    {
+                        "id": "exif_camera:Sony α7 IV",
+                        "purchase_price": 15000,
+                        "current_value": 12000,
+                        "purchase_date": "20250315",
+                        "notes": "main body",
+                        "base_updated_at": ts1,
+                    },
+                )
+                self.assertEqual(code, 200)
+                self.assertEqual(st["report"]["items"][0]["purchase_price"], 15000.0)
+                self.assertEqual(st["report"]["items"][0]["purchase_date"], "2025/03/15")
+                self.assertEqual(st["report"]["items"][0]["allocation_mode"], "exif")
+
+                # 5. Stale base_updated_at check -> 409 (B5)
+                code_stale, st_stale = _api(
+                    "/api/ledger/item",
+                    "POST",
+                    {"id": "exif_camera:Sony α7 IV", "purchase_price": 14000, "base_updated_at": "1999-01-01 00:00:00"},
+                )
+                self.assertEqual(code_stale, 409)
+                self.assertEqual(st_stale["error"], "stale")
+
+                # 6. Soft-ignore then restore preserves price & notes (B3)
+                code, st = _api("/api/ledger/delete", "POST", {"id": "exif_camera:Sony α7 IV"})
+                self.assertEqual(code, 200)
+                self.assertEqual(len(st["report"]["items"]), 0)
+                self.assertIn("exif_camera:Sony α7 IV", st["ledger"]["ignored_exif_keys"])
+
+                code, st = _api("/api/ledger/restore-ignored", "POST", {"keys": ["exif_camera:Sony α7 IV"]})
+                self.assertEqual(code, 200)
+                self.assertEqual(len(st["report"]["items"]), 1)
+                restored_item = st["report"]["items"][0]
+                self.assertEqual(restored_item["purchase_price"], 15000.0)
+                self.assertEqual(restored_item["current_value"], 12000.0)
+                self.assertEqual(restored_item["notes"], "main body")
+
+                # 7. Export standalone offline HTML report
+                code, exp = _api("/api/export-html", "POST", {"default_lang": "zh", "mode": "folded"})
+                self.assertEqual(code, 200)
+                out_html = Path(exp["output_path"])
+                self.assertTrue(out_html.is_file())
+                html_txt = out_html.read_text(encoding="utf-8")
+                self.assertIn("/*__GEAR_LEDGER_DATA__*/", html_txt)
+                self.assertIn('"mode":"report"', html_txt)
+                self.assertTrue(get_gear_ledger_path(root).is_file())
+            finally:
+                srv.stop()
 
 
 if __name__ == "__main__":
