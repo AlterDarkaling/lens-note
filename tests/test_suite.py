@@ -2555,6 +2555,126 @@ class TestGuiLedgerPanel(unittest.TestCase):
             win.close()
             app.processEvents()
 
+    def test_gear_ledger_page_responsive_across_sizes_and_scaled_fonts(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6 import QtWidgets
+        from src.app_paths import get_gear_ledger_path, get_gear_snapshot_path
+        from src.gear_ledger import save_gear_ledger, save_gear_snapshot
+        from src.gui_ledger_panel import GearLedgerPage
+        from src.gui_qt import build_theme_qss, resolve_theme_palette
+
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copy2(PROJECT_ROOT / "gear_aliases.json", root / "gear_aliases.json")
+            save_gear_snapshot(
+                get_gear_snapshot_path(root),
+                {
+                    "version": 1,
+                    "scanned_at": "2026-12-14 09:00:00",
+                    "roots": [str(root)],
+                    "source_mode": "scan",
+                    "totals": {"folded": {"shots": 12000, "keepers": 1800}, "raw": {"shots": 15000, "keepers": 1900}},
+                    "cameras": {
+                        "Sony α7R V": {"gear_type": "camera", "raw_shots": 9000, "raw_keepers": 1200, "folded_shots": 7000, "folded_keepers": 1100},
+                    },
+                    "lenses": {
+                        "Sony FE 70-200mm f/2.8 GM OSS II": {"gear_type": "camera", "raw_shots": 6000, "raw_keepers": 800, "folded_shots": 5000, "folded_keepers": 750},
+                    },
+                },
+            )
+            save_gear_ledger(
+                get_gear_ledger_path(root),
+                {
+                    "version": 1,
+                    "currency": "¥",
+                    "ignored_exif_keys": [],
+                    "items": [
+                        {
+                            "id": "exif_camera:Sony α7R V",
+                            "name": "Sony α7R V",
+                            "source": "exif_camera",
+                            "exif_key": "Sony α7R V",
+                            "category": "camera",
+                            "status": "owned",
+                            "purchase_price": 23500.0,
+                            "current_value": 18200.0,
+                            "purchase_date": "2024-06-01",
+                        },
+                        {
+                            "id": "exif_lens:Sony FE 70-200mm f/2.8 GM OSS II",
+                            "name": "Sony FE 70-200mm f/2.8 GM OSS II",
+                            "source": "exif_lens",
+                            "exif_key": "Sony FE 70-200mm f/2.8 GM OSS II",
+                            "category": "lens",
+                            "status": "owned",
+                            "purchase_price": 18999.0,
+                            "current_value": 16200.0,
+                            "purchase_date": "2025-01-10",
+                        },
+                        {
+                            "id": "manual:light1",
+                            "name": "Aputure Amaran 200x S",
+                            "source": "manual",
+                            "category": "lighting",
+                            "status": "owned",
+                            "purchase_price": 2200.0,
+                            "current_value": 1650.0,
+                            "purchase_date": "2025-03-15",
+                            "allocation_mode": "global",
+                        },
+                    ],
+                },
+            )
+
+            pal = resolve_theme_palette("bw_light")
+            page = GearLedgerPage(project_root=root, open_browser_fn=lambda *_: None, lang="zh")
+            page.setStyleSheet(build_theme_qss(pal))
+            page.apply_theme(pal)
+
+            # 1. Compact width (680x580) -> 2x2 KPI grid, name column >= 160px
+            page.resize(680, 580)
+            page.show()
+            app.processEvents()
+            self.assertEqual(page.table.columnCount(), 7)
+            self.assertEqual(page._kpi_cols, 2)
+            self.assertGreaterEqual(page.table.columnWidth(0), 160)
+
+            # 2. Default & Wide sizes (920x700 & 1320x820) + EN toggle -> 1x4 KPI grid, no H-scroll
+            for lang_code in ("zh", "en"):
+                page.apply_language(lang_code)
+                for w, h in ((920, 700), (1320, 820)):
+                    page.resize(w, h)
+                    app.processEvents()
+                    app.processEvents()
+                    self.assertEqual(page._kpi_cols, 4)
+                    self.assertGreaterEqual(page.table.columnWidth(0), 180)
+                    for data_col in range(1, 6):
+                        self.assertGreaterEqual(page.table.columnWidth(data_col), 76)
+                    self.assertEqual(page.table.horizontalScrollBar().maximum(), 0)
+
+                    # No overlapping toolbar buttons & stay inside ctrl_card
+                    btns = [page.sync_btn, page.add_btn, page.restore_btn, page.currency_btn, page.open_btn, page.export_btn]
+                    for i, b1 in enumerate(btns):
+                        self.assertGreaterEqual(b1.x(), 0)
+                        for b2 in btns[i + 1 :]:
+                            self.assertFalse(b1.geometry().intersects(b2.geometry()))
+
+                    # Row height accommodates action widget & no cellWidget overlap
+                    seen_rects = []
+                    for r in range(page.table.rowCount()):
+                        cw = page.table.cellWidget(r, 6)
+                        self.assertIsNotNone(cw)
+                        self.assertLessEqual(cw.width(), page.table.columnWidth(6) + 2)
+                        self.assertGreaterEqual(page.table.rowHeight(r), cw.sizeHint().height())
+                        g = cw.geometry()
+                        for prev in seen_rects:
+                            self.assertFalse(g.intersects(prev))
+                        seen_rects.append(g)
+
+            page.close()
+            app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()

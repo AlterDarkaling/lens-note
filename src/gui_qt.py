@@ -585,7 +585,7 @@ QComboBox {{
     background-color: {p['surface_alt']};
     border: 1px solid {p['card_border']};
     border-radius: 7px;
-    padding: 4px 10px;
+    padding: 4px 24px 4px 10px;
     color: {p['text']};
     font-size: 12px;
 }}
@@ -1247,8 +1247,12 @@ if _HAS_PYSIDE6:
             self._bridge.install_done.connect(self._on_install_done)
 
             self.setAcceptDrops(True)
-            self.setMinimumSize(760, 660)
-            self.resize(840, 700)
+            screen = QtGui.QGuiApplication.primaryScreen()
+            avail = screen.availableGeometry() if screen is not None else QtCore.QRect(0, 0, 1280, 800)
+            init_w = min(980, max(760, int(avail.width() * 0.72)))
+            init_h = min(740, max(620, int(avail.height() * 0.80)))
+            self.setMinimumSize(640, 560)
+            self.resize(init_w, init_h)
             self._build_ui()
             self._connect_system_theme_signal()
             self._apply_theme()

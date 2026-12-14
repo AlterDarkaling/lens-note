@@ -9,7 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 
 from .app_paths import (
     get_aliases_path,
@@ -81,6 +81,82 @@ def _fmt_money(cur: str, val: Optional[float], decimals: int = 0) -> str:
         return "—"
     sign = "-" if val < 0 else ""
     return f"{sign}{cur}{abs(val):,.{decimals}f}"
+
+
+class _FlowLayout(QtWidgets.QLayout):
+    """Responsive wrapping flow layout so buttons and filters adapt across window widths and DPI scales."""
+
+    def __init__(self, parent: Optional[QtWidgets.QWidget] = None, h_spacing: int = 8, v_spacing: int = 6) -> None:
+        super().__init__(parent)
+        self._items: list[QtWidgets.QLayoutItem] = []
+        self._h_space = h_spacing
+        self._v_space = v_spacing
+
+    def __del__(self) -> None:
+        while self._items:
+            self.takeAt(0)
+
+    def addItem(self, item: QtWidgets.QLayoutItem) -> None:
+        self._items.append(item)
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def itemAt(self, index: int) -> Optional[QtWidgets.QLayoutItem]:
+        return self._items[index] if 0 <= index < len(self._items) else None
+
+    def takeAt(self, index: int) -> Optional[QtWidgets.QLayoutItem]:
+        if 0 <= index < len(self._items):
+            return self._items.pop(index)
+        return None
+
+    def expandingDirections(self) -> QtCore.Qt.Orientation:
+        return QtCore.Qt.Orientation(0)
+
+    def hasHeightForWidth(self) -> bool:
+        return True
+
+    def heightForWidth(self, width: int) -> int:
+        return self._do_layout(QtCore.QRect(0, 0, width, 0), test_only=True)
+
+    def setGeometry(self, rect: QtCore.QRect) -> None:
+        super().setGeometry(rect)
+        self._do_layout(rect, test_only=False)
+
+    def sizeHint(self) -> QtCore.QSize:
+        return self.minimumSize()
+
+    def minimumSize(self) -> QtCore.QSize:
+        size = QtCore.QSize(0, 0)
+        for item in self._items:
+            size = size.expandedTo(item.minimumSize())
+        m = self.contentsMargins()
+        size += QtCore.QSize(m.left() + m.right(), m.top() + m.bottom())
+        return size
+
+    def _do_layout(self, rect: QtCore.QRect, test_only: bool) -> int:
+        m = self.contentsMargins()
+        eff = rect.adjusted(m.left(), m.top(), -m.right(), -m.bottom())
+        x = eff.x()
+        y = eff.y()
+        line_h = 0
+
+        for item in self._items:
+            w = item.widget()
+            if w is not None and w.isHidden():
+                continue
+            hint = item.sizeHint()
+            next_x = x + hint.width()
+            if line_h > 0 and next_x > eff.right() + 1:
+                x = eff.x()
+                y += line_h + self._v_space
+                next_x = x + hint.width()
+                line_h = 0
+            if not test_only:
+                item.setGeometry(QtCore.QRect(QtCore.QPoint(x, y), hint))
+            x = next_x + self._h_space
+            line_h = max(line_h, hint.height())
+        return (y + line_h - rect.y()) + m.bottom()
 
 
 class EditGearAssetDialog(QtWidgets.QDialog):
@@ -301,6 +377,7 @@ class GearLedgerPage(QtWidgets.QWidget):
         self.status_filter = "all"
         self.category_filter = "all"
         self._active_palette: dict[str, Any] = {}
+        self._kpi_cols: int = 4
         self.ledger: dict[str, Any] = load_gear_ledger(get_gear_ledger_path(self.project_root))
         self.snapshot: Optional[dict[str, Any]] = None
         self._evaluated_items: list[dict[str, Any]] = []
@@ -310,11 +387,23 @@ class GearLedgerPage(QtWidgets.QWidget):
         self.apply_language(self.lang)
 
     def _build_ui(self) -> None:
-        root = QtWidgets.QVBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(10)
+        outer = QtWidgets.QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
 
-        self.notice_frame = QtWidgets.QFrame(self)
+        self.page_scroll = QtWidgets.QScrollArea(self)
+        self.page_scroll.setWidgetResizable(True)
+        self.page_scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+        self.page_scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        outer.addWidget(self.page_scroll, 1)
+
+        body = QtWidgets.QWidget(self.page_scroll)
+        root = QtWidgets.QVBoxLayout(body)
+        root.setContentsMargins(0, 0, 2, 0)
+        root.setSpacing(10)
+        self.page_scroll.setWidget(body)
+
+        self.notice_frame = QtWidgets.QFrame(body)
         self.notice_frame.setObjectName("DiagBanner")
         self.notice_frame.setProperty("warn", True)
         nf_lay = QtWidgets.QHBoxLayout(self.notice_frame)
@@ -327,104 +416,195 @@ class GearLedgerPage(QtWidgets.QWidget):
         self.notice_frame.setVisible(False)
         root.addWidget(self.notice_frame)
 
-        # 4 Summary Stat Cards
-        kpi_row = QtWidgets.QHBoxLayout()
-        kpi_row.setSpacing(8)
+        # 4 Responsive Summary Stat Cards (4x1 on wide viewports, 2x2 on compact)
+        self._kpi_container = QtWidgets.QWidget(body)
+        self._kpi_grid = QtWidgets.QGridLayout(self._kpi_container)
+        self._kpi_grid.setContentsMargins(0, 0, 0, 0)
+        self._kpi_grid.setSpacing(8)
+        self._kpi_cards: list[QtWidgets.QFrame] = []
         self._kpis: list[tuple[QtWidgets.QLabel, QtWidgets.QLabel, QtWidgets.QLabel]] = []
         for idx in range(4):
-            sc = QtWidgets.QFrame(self)
+            sc = QtWidgets.QFrame(self._kpi_container)
             sc.setObjectName("StatCard")
+            sc.setMinimumWidth(0)
+            sc.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Minimum)
             v = QtWidgets.QVBoxLayout(sc)
             v.setContentsMargins(12, 9, 12, 9)
             v.setSpacing(2)
             cap = QtWidgets.QLabel(sc)
             cap.setObjectName("StatCaption")
+            cap.setWordWrap(True)
             val = QtWidgets.QLabel("—", sc)
             val.setObjectName("StatValueAccent" if idx == 2 else "StatValue")
             sub = QtWidgets.QLabel("", sc)
             sub.setObjectName("StatCaption")
+            sub.setWordWrap(True)
             v.addWidget(cap)
             v.addWidget(val)
             v.addWidget(sub)
-            kpi_row.addWidget(sc, 1)
+            self._kpi_cards.append(sc)
             self._kpis.append((cap, val, sub))
-        root.addLayout(kpi_row)
+        self._relayout_kpis(920)
+        root.addWidget(self._kpi_container)
 
-        # Toolbar & Filters Card
-        ctrl_card = QtWidgets.QFrame(self)
-        ctrl_card.setObjectName("Card")
-        c_lay = QtWidgets.QVBoxLayout(ctrl_card)
+        # Toolbar & Filters Card with FlowLayout
+        self.ctrl_card = QtWidgets.QFrame(body)
+        self.ctrl_card.setObjectName("Card")
+        c_lay = QtWidgets.QVBoxLayout(self.ctrl_card)
         c_lay.setContentsMargins(13, 10, 13, 10)
         c_lay.setSpacing(8)
 
-        row1 = QtWidgets.QHBoxLayout()
-        row1.setSpacing(8)
-        self.sync_btn = QtWidgets.QPushButton(self)
+        row1_wrap = QtWidgets.QWidget(self.ctrl_card)
+        row1 = _FlowLayout(row1_wrap, h_spacing=8, v_spacing=6)
+        row1.setContentsMargins(0, 0, 0, 0)
+        self.sync_btn = QtWidgets.QPushButton(row1_wrap)
         self.sync_btn.setObjectName("GhostSmallBtn")
         self.sync_btn.clicked.connect(lambda: self.sync_from_snapshot())
-        self.add_btn = QtWidgets.QPushButton(self)
+        self.add_btn = QtWidgets.QPushButton(row1_wrap)
         self.add_btn.setObjectName("GhostSmallBtn")
         self.add_btn.clicked.connect(self._on_add_clicked)
-        self.restore_btn = QtWidgets.QPushButton(self)
+        self.restore_btn = QtWidgets.QPushButton(row1_wrap)
         self.restore_btn.setObjectName("GhostSmallBtn")
         self.restore_btn.clicked.connect(self._on_restore_ignored)
-        self.currency_btn = QtWidgets.QPushButton(self)
+        self.currency_btn = QtWidgets.QPushButton(row1_wrap)
         self.currency_btn.setObjectName("GhostSmallBtn")
         self.currency_btn.clicked.connect(self._on_change_currency)
-        self.export_btn = QtWidgets.QPushButton(self)
-        self.export_btn.setObjectName("PrimaryButton")
-        self.export_btn.clicked.connect(lambda: self.export_gear_html(open_after=True))
-        self.open_btn = QtWidgets.QPushButton(self)
+        self.open_btn = QtWidgets.QPushButton(row1_wrap)
+        self.open_btn.setObjectName("GhostSmallBtn")
         self.open_btn.clicked.connect(self._on_open_existing_html)
-        for b in (self.sync_btn, self.add_btn, self.restore_btn, self.currency_btn):
+        self.export_btn = QtWidgets.QPushButton(row1_wrap)
+        self.export_btn.setObjectName("PrimaryButton")
+        self.export_btn.setStyleSheet("padding: 5px 14px; font-size: 12px;")
+        self.export_btn.clicked.connect(lambda: self.export_gear_html(open_after=True))
+        for b in (self.sync_btn, self.add_btn, self.restore_btn, self.currency_btn, self.open_btn, self.export_btn):
+            b.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
             row1.addWidget(b)
-        row1.addStretch(1)
-        row1.addWidget(self.open_btn)
-        row1.addWidget(self.export_btn)
-        c_lay.addLayout(row1)
+        c_lay.addWidget(row1_wrap)
 
-        row2 = QtWidgets.QHBoxLayout()
-        row2.setSpacing(10)
-        self.cat_lbl = QtWidgets.QLabel(self)
+        row2_wrap = QtWidgets.QWidget(self.ctrl_card)
+        row2 = _FlowLayout(row2_wrap, h_spacing=10, v_spacing=6)
+        row2.setContentsMargins(0, 0, 0, 0)
+
+        cat_grp = QtWidgets.QWidget(row2_wrap)
+        cat_l = QtWidgets.QHBoxLayout(cat_grp)
+        cat_l.setContentsMargins(0, 0, 0, 0)
+        cat_l.setSpacing(6)
+        self.cat_lbl = QtWidgets.QLabel(cat_grp)
         self.cat_lbl.setObjectName("SectionLabel")
-        self.cat_combo = QtWidgets.QComboBox(self)
+        self.cat_combo = QtWidgets.QComboBox(cat_grp)
+        self.cat_combo.setSizeAdjustPolicy(QtWidgets.QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.cat_combo.currentIndexChanged.connect(self._on_filter_changed)
-        self.status_lbl = QtWidgets.QLabel(self)
-        self.status_lbl.setObjectName("SectionLabel")
-        self.status_combo = QtWidgets.QComboBox(self)
-        self.status_combo.currentIndexChanged.connect(self._on_filter_changed)
-        self.mode_btn = QtWidgets.QPushButton(self)
-        self.mode_btn.setObjectName("GhostSmallBtn")
-        self.mode_btn.clicked.connect(self._toggle_mode)
-        self.feedback_lbl = QtWidgets.QLabel("", self)
-        self.feedback_lbl.setObjectName("MutedLabel")
-        row2.addWidget(self.cat_lbl)
-        row2.addWidget(self.cat_combo)
-        row2.addWidget(self.status_lbl)
-        row2.addWidget(self.status_combo)
-        row2.addWidget(self.mode_btn)
-        row2.addStretch(1)
-        row2.addWidget(self.feedback_lbl)
-        c_lay.addLayout(row2)
-        root.addWidget(ctrl_card)
+        cat_l.addWidget(self.cat_lbl)
+        cat_l.addWidget(self.cat_combo)
 
-        # Ledger Table
-        table_card = QtWidgets.QFrame(self)
+        st_grp = QtWidgets.QWidget(row2_wrap)
+        st_l = QtWidgets.QHBoxLayout(st_grp)
+        st_l.setContentsMargins(0, 0, 0, 0)
+        st_l.setSpacing(6)
+        self.status_lbl = QtWidgets.QLabel(st_grp)
+        self.status_lbl.setObjectName("SectionLabel")
+        self.status_combo = QtWidgets.QComboBox(st_grp)
+        self.status_combo.setSizeAdjustPolicy(QtWidgets.QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.status_combo.currentIndexChanged.connect(self._on_filter_changed)
+        st_l.addWidget(self.status_lbl)
+        st_l.addWidget(self.status_combo)
+
+        self.mode_btn = QtWidgets.QPushButton(row2_wrap)
+        self.mode_btn.setObjectName("GhostSmallBtn")
+        self.mode_btn.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+        self.mode_btn.clicked.connect(self._toggle_mode)
+        self.feedback_lbl = QtWidgets.QLabel("", row2_wrap)
+        self.feedback_lbl.setObjectName("MutedLabel")
+        self.feedback_lbl.setWordWrap(True)
+
+        row2.addWidget(cat_grp)
+        row2.addWidget(st_grp)
+        row2.addWidget(self.mode_btn)
+        row2.addWidget(self.feedback_lbl)
+        c_lay.addWidget(row2_wrap)
+        root.addWidget(self.ctrl_card)
+
+        # Compact 7-Column Responsive Ledger Table
+        table_card = QtWidgets.QFrame(body)
         table_card.setObjectName("Card")
+        table_card.setMinimumHeight(260)
         t_lay = QtWidgets.QVBoxLayout(table_card)
         t_lay.setContentsMargins(12, 10, 12, 10)
-        self.table = QtWidgets.QTableWidget(0, 10, self)
+        self.table = QtWidgets.QTableWidget(0, 7, table_card)
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSortingEnabled(False)
+        self.table.setWordWrap(False)
+        self.table.setTextElideMode(QtCore.Qt.TextElideMode.ElideRight)
+        self.table.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.table.setHorizontalScrollMode(QtWidgets.QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.table.setVerticalScrollMode(QtWidgets.QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.table.cellDoubleClicked.connect(lambda row, _col: self._edit_row(row))
+        self.table.installEventFilter(self)
         hdr = self.table.horizontalHeader()
+        hdr.setStretchLastSection(False)
+        hdr.setMinimumSectionSize(44)
         hdr.setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.Stretch)
-        for col_i in range(1, 10):
-            hdr.setSectionResizeMode(col_i, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+        for col_i in range(1, 6):
+            hdr.setSectionResizeMode(col_i, QtWidgets.QHeaderView.ResizeMode.Interactive)
+        hdr.setSectionResizeMode(6, QtWidgets.QHeaderView.ResizeMode.Fixed)
+        self.table.setColumnWidth(6, 92)
         t_lay.addWidget(self.table, 1)
         root.addWidget(table_card, 1)
+
+    def _relayout_kpis(self, width: int) -> None:
+        target_cols = 2 if width < 700 else 4
+        if getattr(self, "_kpi_grid_built", False) and target_cols == self._kpi_cols:
+            return
+        self._kpi_cols = target_cols
+        self._kpi_grid_built = True
+        while self._kpi_grid.count():
+            self._kpi_grid.takeAt(0)
+        for col_i in range(4):
+            self._kpi_grid.setColumnStretch(col_i, 1 if col_i < target_cols else 0)
+        for idx, card in enumerate(self._kpi_cards):
+            r = idx // target_cols
+            c = idx % target_cols
+            self._kpi_grid.addWidget(card, r, c)
+
+    def _adjust_table_columns(self) -> None:
+        if not self.table or self.table.columnCount() < 7:
+            return
+        hdr = self.table.horizontalHeader()
+        min_floors = {1: 82, 2: 82, 3: 72, 4: 72, 5: 84}
+        for col_i in range(1, 6):
+            hdr.setSectionResizeMode(col_i, QtWidgets.QHeaderView.ResizeMode.Interactive)
+            hint_w = self.table.sizeHintForColumn(col_i)
+            hdr_w = hdr.sectionSizeHint(col_i)
+            w_val = max(min_floors[col_i], hint_w + 14, hdr_w + 14)
+            hdr.resizeSection(col_i, w_val)
+        act_w_max = 86
+        for r_idx in range(self.table.rowCount()):
+            cw = self.table.cellWidget(r_idx, 6)
+            if cw is not None:
+                act_w_max = max(act_w_max, cw.sizeHint().width() + 8)
+        hdr.resizeSection(6, act_w_max)
+
+        other_total = sum(self.table.columnWidth(c) for c in range(1, 7))
+        vp_w = self.table.viewport().width()
+        min_name_w = 160 if self.width() < 720 else 175
+        if vp_w > 0 and vp_w - other_total < min_name_w:
+            hdr.setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.Interactive)
+            hdr.resizeSection(0, min_name_w)
+        else:
+            hdr.setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.Stretch)
+        self.table.updateGeometries()
+
+    def eventFilter(self, obj: QtCore.QObject, event: QtCore.QEvent) -> bool:
+        if obj is getattr(self, "table", None) and event.type() == QtCore.QEvent.Type.Resize:
+            self._adjust_table_columns()
+        return super().eventFilter(obj, event)
+
+    def resizeEvent(self, event: QtGui.QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._relayout_kpis(event.size().width())
+        self._adjust_table_columns()
 
     def _load_normalizer(self) -> GearNormalizer:
         return GearNormalizer(
@@ -643,10 +823,7 @@ class GearLedgerPage(QtWidgets.QWidget):
 
         self.table.setHorizontalHeaderLabels([
             t(self.lang, "gui_ledger_col_name"),
-            t(self.lang, "gui_ledger_col_cat"),
-            t(self.lang, "gui_ledger_col_status"),
             t(self.lang, "gui_ledger_col_buy"),
-            t(self.lang, "gui_ledger_col_val"),
             t(self.lang, "gui_ledger_col_dep"),
             t(self.lang, "gui_ledger_col_hold"),
             t(self.lang, "gui_ledger_col_shots"),
@@ -714,43 +891,80 @@ class GearLedgerPage(QtWidgets.QWidget):
             )
         )
 
+        fm = self.table.fontMetrics()
+        min_row_h = max(46, fm.lineSpacing() * 2 + 14)
+
+        self.table.setRowCount(0)
         self.table.setRowCount(len(self._evaluated_items))
         for r_idx, it in enumerate(self._evaluated_items):
-            self.table.setItem(r_idx, 0, QtWidgets.QTableWidgetItem(it["name"]))
-            self.table.setItem(r_idx, 1, QtWidgets.QTableWidgetItem(t(self.lang, f"gui_ledger_cat_{it['category']}")))
+            cat_lbl = t(self.lang, f"gui_ledger_cat_{it['category']}")
             st_lbl = t(self.lang, "gui_ledger_status_sold" if it["status"] == "sold" else "gui_ledger_status_owned")
-            self.table.setItem(r_idx, 2, QtWidgets.QTableWidgetItem(st_lbl))
-            self.table.setItem(r_idx, 3, QtWidgets.QTableWidgetItem(_fmt_money(cur, it["purchase_price"], 0)))
-            self.table.setItem(r_idx, 4, QtWidgets.QTableWidgetItem(_fmt_money(cur, it["current_value"], 0)))
+            name_cell = f"{it['name']}\n{cat_lbl} · {st_lbl}"
+            name_item = QtWidgets.QTableWidgetItem(name_cell)
+            tip_parts = [it["name"], f"{cat_lbl} · {st_lbl}"]
+            if it.get("notes"):
+                tip_parts.append(str(it["notes"]))
+            name_item.setToolTip("\n".join(tip_parts))
+            self.table.setItem(r_idx, 0, name_item)
 
-            ret_cell = f"{it['retention_rate'] * 100:.0f}%" if it["retention_rate"] is not None else "—"
-            dep_cell = f"{_fmt_money(cur, it['net_depreciation'], 0)} ({ret_cell})" if it["net_depreciation"] is not None else "—"
-            self.table.setItem(r_idx, 5, QtWidgets.QTableWidgetItem(dep_cell))
+            buy_s = _fmt_money(cur, it["purchase_price"], 0)
+            val_s = _fmt_money(cur, it["current_value"], 0)
+            price_item = QtWidgets.QTableWidgetItem(f"{buy_s}\n{val_s}" if (buy_s != "—" or val_s != "—") else "—")
+            price_item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignRight | QtCore.Qt.AlignmentFlag.AlignVCenter)
+            self.table.setItem(r_idx, 1, price_item)
+
+            ret_cell = f"({it['retention_rate'] * 100:.0f}%)" if it["retention_rate"] is not None else ""
+            dep_cell = (
+                f"{_fmt_money(cur, it['net_depreciation'], 0)}\n{ret_cell}".strip()
+                if it["net_depreciation"] is not None
+                else "—"
+            )
+            dep_item = QtWidgets.QTableWidgetItem(dep_cell)
+            dep_item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignRight | QtCore.Qt.AlignmentFlag.AlignVCenter)
+            self.table.setItem(r_idx, 2, dep_item)
 
             hold_cell = (
-                f"{it['held_days']}d · {_fmt_money(cur, it['daily_cost'], 1)}/d"
+                f"{it['held_days']}d\n{_fmt_money(cur, it['daily_cost'], 1)}/d"
                 if it["held_days"] is not None and it["daily_cost"] is not None
                 else (f"{it['held_days']}d" if it["held_days"] is not None else "—")
             )
-            self.table.setItem(r_idx, 6, QtWidgets.QTableWidgetItem(hold_cell))
+            hold_item = QtWidgets.QTableWidgetItem(hold_cell)
+            hold_item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignRight | QtCore.Qt.AlignmentFlag.AlignVCenter)
+            self.table.setItem(r_idx, 3, hold_item)
 
-            shots_cell = f"{it['shots']} / {it['keepers']}" if it["shots"] > 0 else "0 / 0"
-            self.table.setItem(r_idx, 7, QtWidgets.QTableWidgetItem(shots_cell))
+            shots_cell = f"{it['shots']:,}\n{it['keepers']:,}" if it["shots"] > 0 else "0\n0"
+            shots_item = QtWidgets.QTableWidgetItem(shots_cell)
+            shots_item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignRight | QtCore.Qt.AlignmentFlag.AlignVCenter)
+            self.table.setItem(r_idx, 4, shots_item)
 
-            unit_cell = f"{_fmt_money(cur, it['net_cost_per_shot'], 2)} / {_fmt_money(cur, it['gross_cost_per_shot'], 2)}"
-            self.table.setItem(r_idx, 8, QtWidgets.QTableWidgetItem(unit_cell))
+            unit_cell = (
+                f"{_fmt_money(cur, it['net_cost_per_shot'], 2)}\n{_fmt_money(cur, it['gross_cost_per_shot'], 2)}"
+                if (it["net_cost_per_shot"] is not None or it["gross_cost_per_shot"] is not None)
+                else "—"
+            )
+            unit_item = QtWidgets.QTableWidgetItem(unit_cell)
+            unit_item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignRight | QtCore.Qt.AlignmentFlag.AlignVCenter)
+            self.table.setItem(r_idx, 5, unit_item)
 
-            act_w = QtWidgets.QWidget(self.table)
+            act_w = QtWidgets.QWidget(self.table.viewport())
             act_l = QtWidgets.QHBoxLayout(act_w)
-            act_l.setContentsMargins(2, 2, 2, 2)
+            act_l.setContentsMargins(4, 2, 4, 2)
             act_l.setSpacing(4)
             ed_b = QtWidgets.QPushButton(t(self.lang, "gui_ledger_edit"), act_w)
             ed_b.setObjectName("GhostSmallBtn")
+            ed_b.setStyleSheet("padding: 3px 9px; font-size: 11.5px;")
+            ed_b.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
             ed_b.clicked.connect(lambda _chk=False, r=r_idx: self._edit_row(r))
-            dl_b = QtWidgets.QPushButton(t(self.lang, "gui_ledger_del"), act_w)
-            dl_b.setObjectName("TextClearBtn")
+            dl_b = QtWidgets.QPushButton("×", act_w)
+            dl_b.setObjectName("RowRemoveBtn")
+            dl_b.setToolTip(t(self.lang, "gui_ledger_del"))
+            dl_b.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
             dl_b.clicked.connect(lambda _chk=False, r=r_idx: self._delete_row(r))
             act_l.addWidget(ed_b)
             act_l.addWidget(dl_b)
-            self.table.setCellWidget(r_idx, 9, act_w)
-            self.table.setRowHeight(r_idx, 36)
+            act_w.adjustSize()
+            self.table.setCellWidget(r_idx, 6, act_w)
+            self.table.setRowHeight(r_idx, max(min_row_h, act_w.sizeHint().height() + 10))
+
+        self._adjust_table_columns()
+        QtCore.QTimer.singleShot(0, self._adjust_table_columns)
