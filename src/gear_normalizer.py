@@ -36,47 +36,69 @@ class GearNormalizer:
         self.lenses: dict[str, str] = {}
         self.lenses_lower: dict[str, str] = {}
         self.gimbal_re = re.compile(r"(?i)(Osmo\s*Pocket|Pocket\s*[23]|PP-101|OT-110|OT-210|Feiyu\s*Pocket)")
-        self.action_re = re.compile(r"(?i)(GoPro|HERO\d+|Osmo\s*Action|Action\s*[2-5]|AC00\d|Insta360|Ace\s*Pro|\bX[234]\b|\bGO\s*[23]\b)")
+        self.action_re = re.compile(r"(?i)(GoPro|HERO\d+|Osmo\s*Action|Action\s*[2-5]|AC00\d|Insta360(?:.*\bX[2-5]\b)?|Ace\s*Pro|\bGO\s*[23]\b)")
         self.drone_re = re.compile(r"(?i)(DJI|FC\d{4}|L2D-20c|Mavic|Phantom|Inspire|Avata)")
         self.phone_re = re.compile(
             r"(?i)(iPhone|Xiaomi|Redmi|HUAWEI|HONOR|OPPO|vivo|OnePlus|Pixel|SM-[A-Z]\d+|Samsung|Galaxy)"
         )
         self.crop_rules: list[tuple[re.Pattern[str], float]] = []
 
-        for src_path in (aliases_path, user_aliases_path):
-            self._load_aliases_file(src_path)
+        self._load_aliases_file(aliases_path, prepend_rules=False)
+        self._load_aliases_file(user_aliases_path, prepend_rules=True)
 
-    def _load_aliases_file(self, path: Optional[Path]) -> None:
+    def _load_aliases_file(self, path: Optional[Path], prepend_rules: bool = False) -> None:
         if not path or not Path(path).is_file():
             return
         try:
             data = json.loads(Path(path).read_text(encoding="utf-8"))
-            if not isinstance(data, dict):
-                return
-            for k, v in data.get("cameras", {}).items():
+        except Exception:
+            return
+        if not isinstance(data, dict):
+            return
+        cams = data.get("cameras")
+        if isinstance(cams, dict):
+            for k, v in cams.items():
+                if not isinstance(k, str):
+                    continue
                 meta = {"name": v, "type": "camera", "crop": 1.0} if isinstance(v, str) else v
                 if isinstance(meta, dict):
                     self.cameras[k] = meta
                     self.cameras_lower[k.strip().lower()] = meta
-            for k, v in data.get("lenses", {}).items():
-                if isinstance(v, str) and v.strip():
+        lenses = data.get("lenses")
+        if isinstance(lenses, dict):
+            for k, v in lenses.items():
+                if isinstance(k, str) and isinstance(v, str) and v.strip():
                     self.lenses[k] = v.strip()
                     self.lenses_lower[k.strip().lower()] = v.strip()
-            heur = data.get("heuristics", {})
-            if isinstance(heur, dict):
-                if heur.get("gimbal_regex"):
-                    self.gimbal_re = re.compile(heur["gimbal_regex"])
-                if heur.get("action_regex"):
-                    self.action_re = re.compile(heur["action_regex"])
-                if heur.get("drone_regex"):
-                    self.drone_re = re.compile(heur["drone_regex"])
-                if heur.get("phone_regex"):
-                    self.phone_re = re.compile(heur["phone_regex"])
-                for rule in heur.get("crop_rules", []):
-                    if isinstance(rule, dict) and rule.get("regex") and rule.get("crop"):
-                        self.crop_rules.append((re.compile(rule["regex"]), float(rule["crop"])))
-        except Exception:
-            pass
+        heur = data.get("heuristics")
+        if isinstance(heur, dict):
+            for attr, key in (
+                ("gimbal_re", "gimbal_regex"),
+                ("action_re", "action_regex"),
+                ("drone_re", "drone_regex"),
+                ("phone_re", "phone_regex"),
+            ):
+                pat = heur.get(key)
+                if isinstance(pat, str) and pat.strip():
+                    try:
+                        setattr(self, attr, re.compile(pat))
+                    except re.error:
+                        pass
+            rules = heur.get("crop_rules")
+            if isinstance(rules, list):
+                compiled: list[tuple[re.Pattern[str], float]] = []
+                for rule in rules:
+                    if isinstance(rule, dict) and isinstance(rule.get("regex"), str) and rule.get("crop") is not None:
+                        try:
+                            crop_val = float(rule["crop"])
+                            if crop_val > 0:
+                                compiled.append((re.compile(rule["regex"]), crop_val))
+                        except (re.error, TypeError, ValueError):
+                            pass
+                if prepend_rules:
+                    self.crop_rules = compiled + self.crop_rules
+                else:
+                    self.crop_rules.extend(compiled)
 
     @staticmethod
     def pick_raw_lens_key(lens_model: str, lens_id: str, lens_tag: str, lens_spec: str) -> str:
@@ -108,7 +130,13 @@ class GearNormalizer:
         if meta:
             name = str(meta.get("name") or model_clean or make_clean or "Unknown Camera")
             gtype = str(meta.get("type") or "camera")
-            crop = float(meta.get("crop") or 1.0)
+            try:
+                crop_raw = meta.get("crop")
+                crop = float(crop_raw) if crop_raw not in (None, "", False, True) else 1.0
+                if crop <= 0:
+                    crop = 1.0
+            except (TypeError, ValueError):
+                crop = 1.0
             return name, gtype, crop
 
         if not model_clean and not make_clean:

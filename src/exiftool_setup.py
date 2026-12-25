@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -41,11 +42,6 @@ def resolve_exiftool(explicit_path: Optional[str] = None, project_root: Optional
     exe_name = "exiftool.exe" if is_win else "exiftool"
     for tools_dir in get_tools_search_dirs(project_root):
         candidates.append(tools_dir / exe_name)
-        if is_win:
-            candidates.append(tools_dir / "exiftool")
-
-    if is_win:
-        candidates.append(SIBLING_TOOLKIT_EXIFTOOL)
 
     for cand in candidates:
         if cand.is_file():
@@ -65,6 +61,8 @@ def resolve_exiftool(explicit_path: Optional[str] = None, project_root: Optional
             win_default = Path(local_app) / "Programs" / "ExifTool" / "ExifTool.exe"
             if win_default.is_file():
                 return str(win_default.resolve())
+        if SIBLING_TOOLKIT_EXIFTOOL.is_file():
+            return str(SIBLING_TOOLKIT_EXIFTOOL.resolve())
     else:
         for mac_cand in (
             Path("/opt/homebrew/bin/exiftool"),
@@ -80,14 +78,32 @@ def resolve_exiftool(explicit_path: Optional[str] = None, project_root: Optional
 def _fetch_latest_exiftool_version() -> str:
     with urllib.request.urlopen("https://exiftool.org/ver.txt", timeout=20) as resp:
         ver = resp.read().decode("utf-8", errors="ignore").strip()
-    if not ver:
-        raise RuntimeError("Empty version from exiftool.org/ver.txt")
+    if not ver or not re.fullmatch(r"\d+\.\d+(?:\.\d+)?", ver):
+        raise RuntimeError(f"Invalid version from exiftool.org/ver.txt: {ver!r}")
     return ver
 
 
+_ALLOWED_DL_HOSTS = ("exiftool.org", "sourceforge.net")
+_MAX_ARCHIVE_ENTRIES = 10000
+_MAX_ARCHIVE_BYTES = 250 * 1024 * 1024
+
+
+def _is_allowed_download_url(url: str) -> bool:
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme != "https":
+        return False
+    host = (parsed.hostname or "").lower()
+    return any(host == d or host.endswith("." + d) for d in _ALLOWED_DL_HOSTS)
+
+
 def _download_file(url: str, dest: Path) -> None:
+    if not _is_allowed_download_url(url):
+        raise RuntimeError(f"Refusing untrusted download URL: {url}")
     req = urllib.request.Request(url, headers={"User-Agent": "curl/8.0"})
     with urllib.request.urlopen(req, timeout=120) as resp, open(dest, "wb") as out_f:
+        final_url = resp.geturl()
+        if final_url and not _is_allowed_download_url(final_url):
+            raise RuntimeError(f"Refusing redirect to untrusted host: {final_url}")
         shutil.copyfileobj(resp, out_f)
     if not dest.is_file() or dest.stat().st_size < 102400:
         raise RuntimeError("Downloaded archive is invalid or too small")
@@ -95,11 +111,48 @@ def _download_file(url: str, dest: Path) -> None:
 
 def _safe_extract_tar(tf: tarfile.TarFile, dest: Path) -> None:
     dest_resolved = dest.resolve()
-    for member in tf.getmembers():
+    members = tf.getmembers()
+    if len(members) > _MAX_ARCHIVE_ENTRIES:
+        raise RuntimeError(f"Too many archive entries: {len(members)}")
+    total_bytes = 0
+    for member in members:
+        if member.issym() or member.islnk() or member.isdev() or member.isfifo():
+            raise RuntimeError(f"Unsafe tar member type: {member.name}")
         member_path = (dest_resolved / member.name).resolve()
         if member_path != dest_resolved and dest_resolved not in member_path.parents:
             raise RuntimeError(f"Unsafe tar member path: {member.name}")
-    tf.extractall(dest_resolved)
+        total_bytes += max(0, member.size)
+        if total_bytes > _MAX_ARCHIVE_BYTES:
+            raise RuntimeError("Archive exceeds maximum allowed extracted size")
+    if hasattr(tarfile, "data_filter"):
+        tf.extractall(dest_resolved, members=members, filter="data")
+    else:
+        tf.extractall(dest_resolved, members=members)
+
+
+def _safe_extract_zip(zf: zipfile.ZipFile, dest: Path) -> None:
+    dest_resolved = dest.resolve()
+    infos = zf.infolist()
+    if len(infos) > _MAX_ARCHIVE_ENTRIES:
+        raise RuntimeError(f"Too many archive entries: {len(infos)}")
+    total_bytes = 0
+    for info in infos:
+        raw_name = info.filename.replace("\\", "/")
+        if raw_name.startswith("/") or re.match(r"^[A-Za-z]:", raw_name):
+            raise RuntimeError(f"Unsafe zip member path: {info.filename}")
+        parts = [p for p in raw_name.split("/") if p]
+        if ".." in parts:
+            raise RuntimeError(f"Unsafe zip member path: {info.filename}")
+        mode = (info.external_attr >> 16) & 0o170000
+        if mode == 0o120000:
+            raise RuntimeError(f"Unsafe zip symlink entry: {info.filename}")
+        member_path = (dest_resolved / info.filename).resolve()
+        if member_path != dest_resolved and dest_resolved not in member_path.parents:
+            raise RuntimeError(f"Unsafe zip member path: {info.filename}")
+        total_bytes += max(0, info.file_size)
+        if total_bytes > _MAX_ARCHIVE_BYTES:
+            raise RuntimeError("Archive exceeds maximum allowed extracted size")
+    zf.extractall(dest_resolved)
 
 
 def install_exiftool(
@@ -132,6 +185,7 @@ def install_exiftool(
             try:
                 _emit(t(lang, "et_inst_check"))
                 dl_url: Optional[str] = None
+                cached_ver: Optional[str] = None
                 if is_win:
                     try:
                         req = urllib.request.Request(
@@ -140,19 +194,21 @@ def install_exiftool(
                         )
                         with urllib.request.urlopen(req, timeout=20) as resp:
                             html = resp.read().decode("utf-8", errors="ignore")
-                        m = re.search(r'href="(https?://[^"]*exiftool[^"]*64\.zip[^"]*)"', html, re.I)
+                        m = re.search(r'href="([^"]*exiftool[^"]*64\.zip[^"]*)"', html, re.I)
                         if m:
-                            dl_url = m.group(1)
+                            cand_url = urllib.parse.urljoin("https://exiftool.org/", m.group(1))
+                            if _is_allowed_download_url(cand_url):
+                                dl_url = cand_url
                     except Exception:
                         dl_url = None
                     if not dl_url:
-                        ver = _fetch_latest_exiftool_version()
-                        dl_url = f"https://sourceforge.net/projects/exiftool/files/exiftool-{ver}_64.zip/download"
+                        cached_ver = _fetch_latest_exiftool_version()
+                        dl_url = f"https://sourceforge.net/projects/exiftool/files/exiftool-{cached_ver}_64.zip/download"
                     archive_name = "exiftool_64.zip"
                 else:
-                    ver = _fetch_latest_exiftool_version()
-                    dl_url = f"https://exiftool.org/Image-ExifTool-{ver}.tar.gz"
-                    archive_name = f"Image-ExifTool-{ver}.tar.gz"
+                    cached_ver = _fetch_latest_exiftool_version()
+                    dl_url = f"https://exiftool.org/Image-ExifTool-{cached_ver}.tar.gz"
+                    archive_name = f"Image-ExifTool-{cached_ver}.tar.gz"
 
                 _emit(t(lang, "et_inst_dl", dl_url))
                 dl_archive = tmp_dir / archive_name
@@ -160,7 +216,7 @@ def install_exiftool(
                     _download_file(dl_url, dl_archive)
                 except Exception:
                     if not is_win:
-                        ver = _fetch_latest_exiftool_version()
+                        ver = cached_ver or _fetch_latest_exiftool_version()
                         sf_url = f"https://sourceforge.net/projects/exiftool/files/Image-ExifTool-{ver}.tar.gz/download"
                         _emit(t(lang, "et_inst_dl", sf_url))
                         _download_file(sf_url, dl_archive)
@@ -178,9 +234,12 @@ def install_exiftool(
             extract_dir.mkdir(parents=True, exist_ok=True)
             resolved_target.mkdir(parents=True, exist_ok=True)
 
+            stage_dir = tmp_dir / "stage"
+            stage_dir.mkdir(parents=True, exist_ok=True)
+
             if is_win and use_archive.suffix.lower() == ".zip":
                 with zipfile.ZipFile(use_archive, "r") as zf:
-                    zf.extractall(extract_dir)
+                    _safe_extract_zip(zf, extract_dir)
 
                 exe_file = next(extract_dir.rglob("exiftool(-k).exe"), None)
                 if exe_file is None:
@@ -188,15 +247,11 @@ def install_exiftool(
                 if exe_file is None:
                     raise RuntimeError("exiftool.exe not found inside archive")
 
+                staged_exe = stage_dir / "exiftool.exe"
+                shutil.copy2(exe_file, staged_exe)
+                src_extra = exe_file.parent / "exiftool_files"
+                extra_name = "exiftool_files"
                 target_exe = resolved_target / "exiftool.exe"
-                shutil.copy2(exe_file, target_exe)
-
-                src_files = exe_file.parent / "exiftool_files"
-                if src_files.is_dir():
-                    dst_files = resolved_target / "exiftool_files"
-                    if dst_files.exists():
-                        shutil.rmtree(dst_files)
-                    shutil.copytree(src_files, dst_files)
             else:
                 with tarfile.open(use_archive, "r:*") as tf:
                     _safe_extract_tar(tf, extract_dir)
@@ -208,17 +263,19 @@ def install_exiftool(
                 if script_file is None:
                     raise RuntimeError("exiftool script + lib/ not found inside archive")
 
+                staged_exe = stage_dir / "exiftool"
+                shutil.copy2(script_file, staged_exe)
+                os.chmod(staged_exe, 0o755)
+                src_extra = script_file.parent / "lib"
+                extra_name = "lib"
                 target_exe = resolved_target / "exiftool"
-                shutil.copy2(script_file, target_exe)
-                os.chmod(target_exe, 0o755)
 
-                dst_lib = resolved_target / "lib"
-                if dst_lib.exists():
-                    shutil.rmtree(dst_lib)
-                shutil.copytree(script_file.parent / "lib", dst_lib)
+            if src_extra.is_dir():
+                shutil.copytree(src_extra, stage_dir / extra_name)
 
+            # Verify staged binary BEFORE overwriting any existing working installation
             proc = subprocess.run(
-                [str(target_exe), "-ver"],
+                [str(staged_exe), "-ver"],
                 capture_output=True,
                 text=True,
                 timeout=15,
@@ -228,6 +285,16 @@ def install_exiftool(
                 detail = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()
                 raise RuntimeError(f"exiftool -ver failed: {detail}")
             ver_out = proc.stdout.strip() or "ok"
+
+            if src_extra.is_dir():
+                dst_extra = resolved_target / extra_name
+                if dst_extra.exists():
+                    shutil.rmtree(dst_extra)
+                shutil.copytree(stage_dir / extra_name, dst_extra)
+            shutil.copy2(staged_exe, target_exe)
+            if not is_win:
+                os.chmod(target_exe, 0o755)
+
             _emit(t(lang, "et_inst_ok", ver_out, str(target_exe)))
             return str(target_exe.resolve())
         except Exception as exc:

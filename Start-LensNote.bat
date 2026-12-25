@@ -9,7 +9,7 @@ set "PYW_CMD="
 rem 1. Prefer official Windows py launcher (fast native .exe, avoids slow .bat shims like pyenv-win)
 where py >nul 2>nul
 if not errorlevel 1 (
-    py -3 -c "import sys" >nul 2>nul
+    py -3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)" >nul 2>nul
     if not errorlevel 1 (
         set "PY_CMD=py -3"
         where pyw >nul 2>nul
@@ -22,8 +22,8 @@ if not defined PY_CMD (
     for /f "delims=" %%P in ('where python.exe 2^>nul') do (
         echo %%P | findstr /I "WindowsApps" >nul
         if errorlevel 1 if not defined PY_CMD (
-            set "PY_CMD="%%P""
-            if exist "%%~dpPpythonw.exe" set "PYW_CMD="%%~dpPpythonw.exe""
+            set PY_CMD="%%P"
+            if exist "%%~dpPpythonw.exe" set PYW_CMD="%%~dpPpythonw.exe"
         )
     )
 )
@@ -31,8 +31,8 @@ if not defined PY_CMD (
 if not defined PY_CMD (
     for /d %%D in ("%LOCALAPPDATA%\Programs\Python\Python3*") do (
         if exist "%%D\python.exe" if not defined PY_CMD (
-            set "PY_CMD="%%D\python.exe""
-            if exist "%%D\pythonw.exe" set "PYW_CMD="%%D\pythonw.exe""
+            set PY_CMD="%%D\python.exe"
+            if exist "%%D\pythonw.exe" set PYW_CMD="%%D\pythonw.exe"
         )
     )
 )

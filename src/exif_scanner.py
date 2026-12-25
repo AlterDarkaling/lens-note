@@ -6,11 +6,10 @@ import json
 import os
 import re
 import subprocess
-import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -19,7 +18,7 @@ from .gear_normalizer import GearNormalizer
 from .i18n import t
 from .rating_sources import collect_all_software_ratings, merge_rating_pair
 
-RENDERED_EXTS = {".jpg", ".jpeg", ".hif", ".heif", ".tif", ".tiff"}
+RENDERED_EXTS = {".jpg", ".jpeg", ".heic", ".hif", ".heif", ".tif", ".tiff"}
 RAW_EXTS = {
     ".arw",
     ".cr2",
@@ -119,19 +118,39 @@ def _scalar_value(val: Any) -> Any:
     return val
 
 
+def _dir_prefix(path_str: str) -> str:
+    norm = os.path.normpath(path_str).lower()
+    return norm if norm.endswith(os.sep) else norm + os.sep
+
+
+def _root_display_label(root: Path) -> str:
+    name = root.name.strip()
+    if name:
+        return name
+    if root.drive:
+        return root.drive.rstrip(":\\/") or str(root)
+    return str(root)
+
+
 def _pick_tag(obj: dict[str, Any], suffix: str) -> Any:
-    """Lookup tag regardless of ExifTool -G1 group prefix."""
+    """Lookup tag regardless of ExifTool -G1 group prefix, deprioritizing thumbnail/preview IFDs."""
     if suffix in obj:
         v = _scalar_value(obj[suffix])
         if v not in (None, ""):
             return v
     target = ":" + suffix
+    fallback = None
     for k, v in obj.items():
         if k.endswith(target):
             sv = _scalar_value(v)
             if sv not in (None, ""):
+                low_k = k.lower()
+                if low_k.startswith(("ifd1:", "previewifd:", "thumbnailifd:", "mpf")):
+                    if fallback is None:
+                        fallback = sv
+                    continue
                 return sv
-    return None
+    return fallback
 
 
 def _to_float(val: Any) -> Optional[float]:
@@ -215,7 +234,11 @@ def _parse_exif_datetime(
     if not m:
         return None, None, None, 0
     y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
-    if y < 1990 or mo < 1 or mo > 12 or d < 1 or d > 31:
+    if y < 1990:
+        return None, None, None, 0
+    try:
+        datetime(y, mo, d)
+    except ValueError:
         return None, None, None, 0
     date_str = f"{y:04d}-{mo:02d}-{d:02d}"
     hour = int(m.group(4)) if m.group(4) is not None else None
@@ -228,7 +251,8 @@ def _parse_exif_datetime(
         mm = int(m.group(5))
         ss = int(m.group(6)) if m.group(6) is not None else 0
         try:
-            base_ep = datetime(y, mo, d, hh, mm, ss).timestamp()
+            # Treat EXIF wall-clock time as UTC for monotonic relative deltas free of host DST skew
+            base_ep = datetime(y, mo, d, hh, mm, ss, tzinfo=timezone.utc).timestamp()
             digits = re.sub(r"\D", "", str(subsec_raw).strip()) if subsec_raw is not None else ""
             if digits:
                 frac = float("0." + digits)
@@ -245,16 +269,21 @@ def _parse_exif_datetime(
 def _compact_exif_record(obj: dict[str, Any]) -> dict[str, Any]:
     """Convert raw ExifTool JSON object into a compact cacheable metadata dict."""
     rating, pick = _parse_rating_and_pick(obj)
-    dt_raw = (
-        _pick_tag(obj, "DateTimeOriginal")
-        or _pick_tag(obj, "CreateDate")
-        or _pick_tag(obj, "ModifyDate")
-    )
-    sub_raw = _pick_tag(obj, "SubSecTimeOriginal") if _pick_tag(obj, "DateTimeOriginal") else None
-    date_str, hour, epoch_float, has_sub = _parse_exif_datetime(dt_raw, sub_raw)
+    date_str, hour, epoch_float, has_sub = None, None, None, 0
+    for tag_name in ("DateTimeOriginal", "CreateDate", "ModifyDate"):
+        cand_raw = _pick_tag(obj, tag_name)
+        if not cand_raw:
+            continue
+        sub_raw = _pick_tag(obj, "SubSecTimeOriginal") if tag_name == "DateTimeOriginal" else None
+        ds, hr, ep, hs = _parse_exif_datetime(cand_raw, sub_raw)
+        if ds is not None:
+            date_str, hour, epoch_float, has_sub = ds, hr, ep, hs
+            break
 
     bu = str(_pick_tag(obj, "BurstUUID") or "").strip()
     seq_raw = _pick_tag(obj, "SequenceNumber")
+    if seq_raw is None or str(seq_raw).strip() == "":
+        seq_raw = _pick_tag(obj, "SequenceImageNumber")
     is_explicit_single_seq = str(seq_raw or "").strip().lower() == "single"
     bsn = _to_int(_pick_tag(obj, "BracketShotNumber"))
     ebv = _to_float(_pick_tag(obj, "ExposureBracketValue"))
@@ -274,17 +303,17 @@ def _compact_exif_record(obj: dict[str, Any]) -> dict[str, Any]:
         for tag in ("ReleaseMode", "ReleaseMode2", "ContinuousDrive", "DriveMode", "ShootingMode")
     ]
     drive_text = " ".join(p for p in drive_parts if p).lower()
+    negated_hdr = bool(re.search(r"\b(no|off|none)\s+(hdr|bracket)", drive_text) or re.search(r"(hdr|bracket)\s+(off|disabled|none)", drive_text))
+    negated_cont = bool(re.search(r"\b(no|off|none)\s+(continuous|burst)", drive_text) or re.search(r"(continuous|burst)\s+(off|disabled|none)", drive_text))
 
     if (
-        "bracket" in drive_text
-        or "aeb" in drive_text
-        or "hdr" in drive_text
+        (not negated_hdr and ("bracket" in drive_text or "aeb" in drive_text or "hdr" in drive_text))
         or (bsn is not None and bsn >= 1)
         or (ebv is not None and ebv != 0.0)
     ):
         drive_mode = "bracket"
     elif (
-        any(tok in drive_text for tok in ("continuous", "burst", "speed priority", "cont.", "hi+"))
+        (not negated_cont and any(tok in drive_text for tok in ("continuous", "burst", "speed priority", "cont.", "hi+")))
         or (seq_num >= 1 and not is_explicit_single_seq)
     ):
         drive_mode = "burst"
@@ -324,58 +353,68 @@ def _compact_exif_record(obj: dict[str, Any]) -> dict[str, Any]:
 
 
 def _run_exiftool_batch(exiftool_path: str, file_paths: list[str]) -> list[Optional[dict[str, Any]]]:
-    """Invoke ExifTool using a UTF-8 argfile and return parsed compact dicts aligned 1:1 with file_paths."""
+    """Invoke ExifTool via UTF-8 stdin argfile with '--' option terminator to avoid temp-path and injection bugs."""
     if not file_paths:
         return []
-    fd, arg_name = tempfile.mkstemp(prefix="lens_note_et_", suffix=".txt")
-    os.close(fd)
-    arg_path = Path(arg_name)
+    safe_indices: list[int] = []
+    safe_paths: list[str] = []
+    for i, fp in enumerate(file_paths):
+        if "\n" in fp or "\r" in fp:
+            continue
+        safe_indices.append(i)
+        safe_paths.append(fp)
+    if not safe_paths:
+        return [None] * len(file_paths)
+
+    stdin_payload = "--\n" + "\n".join(safe_paths) + "\n"
+    cmd = [
+        exiftool_path,
+        "-fast",
+        "-q",
+        "-charset",
+        "filename=UTF8",
+        "-json",
+        "-a",
+        "-G1",
+        *EXIFTOOL_TAGS,
+        "-@",
+        "-",
+    ]
+    results: list[Optional[dict[str, Any]]] = [None] * len(file_paths)
     try:
-        arg_path.write_text("\n".join(file_paths), encoding="utf-8")
-        cmd = [
-            exiftool_path,
-            "-fast",
-            "-q",
-            "-charset",
-            "filename=UTF8",
-            "-json",
-            "-a",
-            "-G1",
-            *EXIFTOOL_TAGS,
-            "-@",
-            str(arg_path),
-        ]
         proc = subprocess.run(
             cmd,
+            input=stdin_payload,
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
+            timeout=240,
             **_subprocess_run_kwargs(),
         )
         if proc.returncode not in (0, 1) or not proc.stdout.strip():
-            return [None] * len(file_paths)
+            return results
         parsed = json.loads(proc.stdout)
-        if not isinstance(parsed, list) or len(parsed) != len(file_paths):
-            by_src: dict[str, dict[str, Any]] = {}
-            if isinstance(parsed, list):
-                for item in parsed:
-                    src = item.get("SourceFile")
-                    if src:
-                        by_src[os.path.normpath(src).lower()] = item
-            out: list[Optional[dict[str, Any]]] = []
-            for fp in file_paths:
-                item = by_src.get(os.path.normpath(fp).lower())
-                out.append(_compact_exif_record(item) if item else None)
-            return out
-        return [_compact_exif_record(item) for item in parsed]
+        if not isinstance(parsed, list):
+            return results
+        if len(parsed) == len(safe_paths):
+            for idx, item in zip(safe_indices, parsed):
+                if isinstance(item, dict):
+                    results[idx] = _compact_exif_record(item)
+            return results
+        by_src: dict[str, dict[str, Any]] = {}
+        for item in parsed:
+            if isinstance(item, dict):
+                src = item.get("SourceFile")
+                if src:
+                    by_src[os.path.normpath(src).lower()] = item
+        for idx, fp in zip(safe_indices, safe_paths):
+            item = by_src.get(os.path.normpath(fp).lower())
+            if item:
+                results[idx] = _compact_exif_record(item)
+        return results
     except Exception:
-        return [None] * len(file_paths)
-    finally:
-        try:
-            arg_path.unlink(missing_ok=True)
-        except Exception:
-            pass
+        return results
 
 
 def _logical_stem(filename: str) -> str:
@@ -445,7 +484,14 @@ def _apply_burst_folding(photos: list[dict[str, Any]]) -> tuple[int, int]:
         burst_folded_shots += len(group) - 1
         max_r = max(int(g.get("rating", 0)) for g in group)
         max_p = max(int(g.get("pick", 0)) for g in group)
-        rep = max(group, key=lambda g: (int(g.get("rating", 0)), int(g.get("pick", 0)), -float(g.get("ts") or 0.0)))
+        rep = max(
+            group,
+            key=lambda g: (
+                int(g.get("rating", 0)),
+                int(g.get("pick", 0)),
+                -float(g["ts"]) if g.get("ts") is not None else float("-inf"),
+            ),
+        )
         for g in group:
             if g is rep:
                 g["burst_rep"] = 1
@@ -481,6 +527,7 @@ def _apply_burst_folding(photos: list[dict[str, Any]]) -> tuple[int, int]:
             item[1]["camera"],
             item[1]["lens"],
             float(item[1]["ts"]),
+            int(item[1].get("seq") or 0),
             item[1].get("stem", ""),
             item[0],
         )
@@ -626,7 +673,7 @@ def scan_libraries(
                         "ext": ext,
                         "mtime_ns": st.st_mtime_ns,
                         "size": st.st_size,
-                        "root_name": root.name,
+                        "root_name": _root_display_label(root),
                         "top_sub": top_sub,
                         "year_prefix": year_prefix,
                         "in_pick_dir": in_pick_dir,
@@ -674,7 +721,7 @@ def scan_libraries(
 
     for idx, f in enumerate(scanned_files):
         ce = cache_entries.get(f["norm_key"])
-        if ce and ce.get("mtime_ns") == f["mtime_ns"] and ce.get("size") == f["size"] and isinstance(ce.get("meta"), dict):
+        if isinstance(ce, dict) and ce.get("mtime_ns") == f["mtime_ns"] and ce.get("size") == f["size"] and isinstance(ce.get("meta"), dict):
             file_metas[idx] = ce["meta"]
             cache_hits += 1
         else:
@@ -725,20 +772,23 @@ def scan_libraries(
                             cache_entries[f["norm_key"]] = {"mtime_ns": f["mtime_ns"], "size": f["size"], "meta": meta}
 
     active_keys = {f["norm_key"] for f in scanned_files}
-    root_prefixes = tuple(os.path.normpath(str(r)).lower() + os.sep for r in resolved_roots)
+    root_prefixes = tuple(_dir_prefix(str(r)) for r in resolved_roots)
     pruned_cache = {
         k: v
         for k, v in cache_entries.items()
         if k in active_keys or not k.startswith(root_prefixes)
     }
 
-    if cache_path:
+    cache_dirty = (total_new > 0) or (len(pruned_cache) != len(cache_entries))
+    if use_cache and cache_path and cache_dirty:
         try:
             cache_path.parent.mkdir(parents=True, exist_ok=True)
-            cache_path.write_text(
+            tmp_c = cache_path.with_name(f".{cache_path.name}.{os.getpid()}.tmp")
+            tmp_c.write_text(
                 json.dumps({"version": CACHE_VERSION, "entries": pruned_cache}, ensure_ascii=False),
                 encoding="utf-8",
             )
+            os.replace(tmp_c, cache_path)
         except Exception:
             pass
 
@@ -785,12 +835,27 @@ def scan_libraries(
         cand_stems = [stem_raw] if base_stem == stem_raw else [stem_raw, base_stem]
 
         matched_target: Optional[tuple[str, str]] = None
+        pick_meta = next((m for _, m in gitems if m), None)
+        pick_dt = pick_meta.get("dt") if pick_meta else None
+        pick_md = (pick_meta.get("md") or "").strip().lower() if pick_meta else ""
         for cs in cand_stems:
-            for tk in stem_to_nonpick.get(cs, []):
-                tdnorm = tk[0]
-                if tdnorm == scope_dir or (scope_dir and tdnorm.startswith(scope_dir + os.sep)):
-                    matched_target = tk
-                    if tdnorm == scope_dir:
+            cands_in_scope = [
+                tk
+                for tk in stem_to_nonpick.get(cs, [])
+                if tk[0] == scope_dir or (scope_dir and tk[0].startswith(scope_dir + os.sep))
+            ]
+            if not cands_in_scope:
+                continue
+            exact_dir = [tk for tk in cands_in_scope if tk[0] == scope_dir]
+            if exact_dir:
+                matched_target = exact_dir[0]
+            elif len(cands_in_scope) == 1:
+                matched_target = cands_in_scope[0]
+            elif pick_dt:
+                for tk in cands_in_scope:
+                    t_meta = next((m for _, m in groups.get(tk, []) if m), None)
+                    if t_meta and t_meta.get("dt") == pick_dt and (not pick_md or (t_meta.get("md") or "").strip().lower() == pick_md):
+                        matched_target = tk
                         break
             if matched_target is not None:
                 break
@@ -798,6 +863,9 @@ def scan_libraries(
         if matched_target is not None:
             pick_folder_keys.add(matched_target)
             pick_keys_to_remove.append(gkey)
+            if gkey in db_ratings:
+                dr_g, dp_g = db_ratings[gkey]
+                db_ratings[matched_target] = merge_rating_pair(db_ratings.get(matched_target), dr_g, max(1, dp_g))
             for _, m in gitems:
                 if m:
                     db_ratings[matched_target] = merge_rating_pair(
@@ -896,12 +964,19 @@ def scan_libraries(
             folder_cand = f_rep["top_sub"] or Path(f_rep["dir_norm"]).name
             dm = re.match(r"^(\d{4})-(\d{2})-(\d{2})", folder_cand)
             if dm:
-                date_str = f"{dm.group(1)}-{dm.group(2)}-{dm.group(3)}"
-            else:
-                dt_obj = datetime.fromtimestamp(f_rep["mtime_ns"] / 1e9)
-                date_str = dt_obj.strftime("%Y-%m-%d")
-                if hour is None:
-                    hour = dt_obj.hour
+                try:
+                    datetime(int(dm.group(1)), int(dm.group(2)), int(dm.group(3)))
+                    date_str = f"{dm.group(1)}-{dm.group(2)}-{dm.group(3)}"
+                except ValueError:
+                    date_str = None
+            if not date_str:
+                try:
+                    dt_obj = datetime.fromtimestamp(f_rep["mtime_ns"] / 1e9)
+                    date_str = dt_obj.strftime("%Y-%m-%d")
+                    if hour is None:
+                        hour = dt_obj.hour
+                except (OSError, OverflowError, ValueError):
+                    date_str = datetime.now().strftime("%Y-%m-%d")
 
         if hour is None:
             hour = 12
@@ -1112,17 +1187,22 @@ def aggregate_gear_usage_snapshot(
 
 def build_snapshot_from_exif_cache(
     cache_path: Path,
-    normalizer: GearNormalizer,
+    normalizer: Optional[GearNormalizer] = None,
     photo_roots: Optional[list[Path]] = None,
     exclude_folders: Optional[list[str]] = None,
 ) -> Optional[dict[str, Any]]:
     """Build baseline gear usage snapshot from exif_cache.json applying identical root/exclude/dedup/burst rules."""
+    normalizer = normalizer or GearNormalizer()
     cp = Path(cache_path)
     if not cp.is_file():
         return None
     try:
         loaded = json.loads(cp.read_text(encoding="utf-8"))
-        entries = loaded.get("entries", {}) if isinstance(loaded, dict) else {}
+        if not isinstance(loaded, dict):
+            return None
+        if "version" in loaded and loaded.get("version") != CACHE_VERSION:
+            return None
+        entries = loaded.get("entries", {})
     except Exception:
         return None
     if not isinstance(entries, dict) or not entries:
@@ -1179,11 +1259,11 @@ def build_snapshot_from_exif_cache(
         if matched_root:
             rel_str = os.path.relpath(parent_norm, matched_root)
             rel_parts = tuple(part for part in Path(rel_str).parts if part not in (".", ""))
+            if any(_should_exclude_dir(part, exclude_set) for part in rel_parts if part and part != os.sep):
+                continue
         else:
-            rel_parts = p_obj.parent.parts
-
-        if any(_should_exclude_dir(part, exclude_set) for part in rel_parts if part and part != os.sep):
-            continue
+            # Without configured roots, avoid filtering arbitrary OS/drive ancestors above photo folders
+            rel_parts = (p_obj.parent.name,) if p_obj.parent.name else ()
 
         top_sub, _ = _resolve_outing_parts(rel_parts)
         stem = _logical_stem(p_obj.name)
@@ -1227,7 +1307,14 @@ def build_snapshot_from_exif_cache(
                 int(m.get("rt") or 0),
                 int(m.get("pk") or 0),
             )
-        date_str = _fstr("dt") or "1970-01-01"
+        date_str = _fstr("dt")
+        if not date_str:
+            mtime_ns = items[0][2].get("mtime_ns")
+            if mtime_ns is not None:
+                try:
+                    date_str = datetime.fromtimestamp(float(mtime_ns) / 1e9).strftime("%Y-%m-%d")
+                except (OSError, OverflowError, ValueError):
+                    date_str = ""
         photos.append(
             {
                 "date": date_str,

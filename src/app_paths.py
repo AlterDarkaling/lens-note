@@ -55,13 +55,54 @@ def get_app_data_dir(project_root: Optional[Path] = None) -> Path:
     return (base / APP_DIR_NAME).resolve()
 
 
+def _resolve_user_documents_dir() -> Optional[Path]:
+    """Resolve user Documents dir; honor ~/Documents first, then Windows Shell Folders / Linux XDG."""
+    docs_dir = Path.home() / "Documents"
+    if docs_dir.is_dir():
+        return docs_dir
+    if sys.platform == "win32":
+        try:
+            import winreg  # type: ignore
+
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders",
+            ) as key:
+                raw, _ = winreg.QueryValueEx(key, "Personal")
+            if raw:
+                expanded = Path(os.path.expandvars(str(raw)))
+                if expanded.is_dir():
+                    return expanded
+        except Exception:
+            pass
+    elif sys.platform.startswith("linux"):
+        xdg_docs = os.environ.get("XDG_DOCUMENTS_DIR", "").strip()
+        if xdg_docs:
+            p = Path(os.path.expandvars(xdg_docs))
+            if p.is_dir():
+                return p
+        user_dirs = Path.home() / ".config" / "user-dirs.dirs"
+        if user_dirs.is_file():
+            try:
+                for line in user_dirs.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    line = line.strip()
+                    if line.startswith("XDG_DOCUMENTS_DIR="):
+                        val = line.split("=", 1)[1].strip().strip('"').replace("$HOME", str(Path.home()))
+                        p = Path(val)
+                        if p.is_dir():
+                            return p
+            except Exception:
+                pass
+    return None
+
+
 def get_output_dir(project_root: Optional[Path] = None) -> Path:
     """Return writable directory for generated HTML reports."""
     if not is_frozen():
         return (_effective_project_root(project_root) / "output").resolve()
 
-    docs_dir = Path.home() / "Documents"
-    if docs_dir.is_dir():
+    docs_dir = _resolve_user_documents_dir()
+    if docs_dir is not None:
         return (docs_dir / APP_DIR_NAME).resolve()
     return (get_app_data_dir(project_root) / "output").resolve()
 

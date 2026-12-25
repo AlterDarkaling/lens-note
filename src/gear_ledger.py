@@ -29,7 +29,7 @@ def _default_ledger() -> dict[str, Any]:
 
 
 def _clean_price(val: Any) -> Optional[float]:
-    if val is None or val == "":
+    if val is None or val == "" or isinstance(val, bool):
         return None
     try:
         num = float(val)
@@ -41,6 +41,8 @@ def _clean_price(val: Any) -> Optional[float]:
 
 
 def _clean_nonneg_int(val: Any) -> int:
+    if isinstance(val, bool) or val is None or val == "":
+        return 0
     try:
         f = float(val)
         if not math.isfinite(f):
@@ -52,10 +54,19 @@ def _clean_nonneg_int(val: Any) -> int:
 
 
 def _parse_iso_date(val: Any) -> Optional[date]:
-    s = str(val or "").strip()
+    if val is None or isinstance(val, bool):
+        return None
+    s = str(val).strip()
     if not s:
         return None
-    for fmt in ("%Y/%m/%d", "%Y-%m-%d", "%Y%m%d"):
+    if s.isdigit():
+        if len(s) != 8:
+            return None
+        try:
+            return datetime.strptime(s, "%Y%m%d").date()
+        except ValueError:
+            return None
+    for fmt in ("%Y/%m/%d", "%Y-%m-%d"):
         try:
             return datetime.strptime(s, fmt).date()
         except ValueError:
@@ -64,11 +75,8 @@ def _parse_iso_date(val: Any) -> Optional[date]:
 
 
 def _normalize_date_str(val: Any) -> str:
-    s = str(val or "").strip()
-    if not s:
-        return ""
-    parsed = _parse_iso_date(s)
-    return parsed.strftime("%Y/%m/%d") if parsed is not None else s
+    parsed = _parse_iso_date(val)
+    return parsed.strftime("%Y/%m/%d") if parsed is not None else ""
 
 
 def normalize_ledger_item(raw: dict[str, Any]) -> dict[str, Any]:
@@ -117,12 +125,12 @@ def normalize_ledger_item(raw: dict[str, Any]) -> dict[str, Any]:
         "custom_keepers": _clean_nonneg_int(raw.get("custom_keepers")),
         "notes": str(raw.get("notes") or "").strip(),
         "gear_type": str(raw.get("gear_type") or "").strip(),
-        "ignored": bool(raw.get("ignored", False)),
+        "ignored": bool(raw.get("ignored", False)) if source != "manual" else False,
     }
 
 
-def load_gear_ledger(path: Path) -> dict[str, Any]:
-    """Read local gear_ledger.json safely, returning normalized default structure when absent or corrupt."""
+def load_gear_ledger(path: Path, strict: bool = False) -> dict[str, Any]:
+    """Read local gear_ledger.json safely; when strict=True, raise on read/parse error of an existing file."""
     p = Path(path)
     out = _default_ledger()
     if not p.is_file():
@@ -130,6 +138,8 @@ def load_gear_ledger(path: Path) -> dict[str, Any]:
     try:
         loaded = json.loads(p.read_text(encoding="utf-8"))
         if not isinstance(loaded, dict):
+            if strict:
+                raise ValueError("gear_ledger.json root must be a JSON object")
             return out
         currency = str(loaded.get("currency") or "¥").strip() or "¥"
         out["currency"] = currency
@@ -141,25 +151,40 @@ def load_gear_ledger(path: Path) -> dict[str, Any]:
         if isinstance(raw_items, list):
             out["items"] = [normalize_ledger_item(it) for it in raw_items if isinstance(it, dict)]
     except Exception:
+        if strict:
+            raise
         return _default_ledger()
     return out
 
 
 def save_gear_ledger(path: Path, ledger: dict[str, Any]) -> None:
-    """Persist normalized gear_ledger.json atomically."""
+    """Persist normalized gear_ledger.json atomically with bounded Windows sharing retry."""
+    import time as _time
+
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
+    raw_ignored = ledger.get("ignored_exif_keys")
+    ignored_list = raw_ignored if isinstance(raw_ignored, list) else []
     payload = {
         "version": 1,
         "currency": str(ledger.get("currency") or "¥").strip() or "¥",
-        "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "ignored_exif_keys": sorted({str(x).strip() for x in (ledger.get("ignored_exif_keys") or []) if str(x).strip()}),
-        "items": [normalize_ledger_item(it) for it in (ledger.get("items") or [])],
+        "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f"),
+        "ignored_exif_keys": sorted({str(x).strip() for x in ignored_list if isinstance(x, str) and x.strip()}),
+        "items": [normalize_ledger_item(it) for it in (ledger.get("items") or []) if isinstance(it, dict)],
     }
     tmp = p.with_name(f"{p.name}.{uuid.uuid4().hex[:6]}.tmp")
     try:
         tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(str(tmp), str(p))
+        last_err: Optional[Exception] = None
+        for attempt in range(4):
+            try:
+                os.replace(str(tmp), str(p))
+                return
+            except PermissionError as exc:
+                last_err = exc
+                _time.sleep(0.03 * (attempt + 1))
+        if last_err is not None:
+            raise last_err
     except Exception:
         if tmp.exists():
             try:
@@ -184,10 +209,20 @@ def load_gear_snapshot(path: Path) -> Optional[dict[str, Any]]:
 
 
 def save_gear_snapshot(path: Path, snapshot: dict[str, Any]) -> None:
-    """Write aggregated gear_usage_snapshot.json."""
+    """Write aggregated gear_usage_snapshot.json atomically."""
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp = p.with_name(f"{p.name}.{uuid.uuid4().hex[:6]}.tmp")
+    try:
+        tmp.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(str(tmp), str(p))
+    except Exception:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+        raise
 
 
 def _resolve_alias_target(normalizer: GearNormalizer, source: str, exif_key: str) -> Optional[str]:
@@ -264,26 +299,95 @@ def sync_snapshot_to_ledger(
     }
     counts = {"added": 0, "migrated": 0, "skipped_ignored": 0}
     ignored_set = set(out["ignored_exif_keys"])
-    existing_ids = {it["id"] for it in out["items"]}
-
     if normalizer is not None:
+        # 1. Migrate ignored_exif_keys alongside items so ignored gear stays restorable
+        migrated_ignored: set[str] = set()
+        for raw_key in ignored_set:
+            if raw_key.startswith("exif_camera:"):
+                raw_dev = raw_key[len("exif_camera:") :]
+                res = _resolve_alias_target(normalizer, "exif_camera", raw_dev)
+                migrated_ignored.add(f"exif_camera:{res or raw_dev}")
+            elif raw_key.startswith("exif_lens:"):
+                raw_dev = raw_key[len("exif_lens:") :]
+                res = _resolve_alias_target(normalizer, "exif_lens", raw_dev)
+                migrated_ignored.add(f"exif_lens:{res or raw_dev}")
+            else:
+                migrated_ignored.add(raw_key)
+        ignored_set = migrated_ignored
+        out["ignored_exif_keys"] = sorted(ignored_set)
+
+        # 2. Migrate EXIF items (preserve both if both hold conflicting non-null prices; otherwise merge)
+        existing_ids = {it["id"] for it in out["items"]}
+        by_id: dict[str, dict[str, Any]] = {}
+        new_items: list[dict[str, Any]] = []
         for it in out["items"]:
-            if it["source"] not in ("exif_camera", "exif_lens"):
+            if it["source"] in ("exif_camera", "exif_lens"):
+                resolved = _resolve_alias_target(normalizer, it["source"], it["exif_key"])
+                if resolved and resolved != it["exif_key"]:
+                    target_id = f"{it['source']}:{resolved}"
+                    if target_id in existing_ids:
+                        existing_tgt = next((x for x in out["items"] if x["id"] == target_id), None)
+                        has_price_conflict = bool(
+                            existing_tgt
+                            and (
+                                (existing_tgt.get("purchase_price") is not None and it.get("purchase_price") is not None)
+                                or (existing_tgt.get("current_value") is not None and it.get("current_value") is not None)
+                            )
+                        )
+                        if has_price_conflict:
+                            # Never discard user-entered conflicting prices; keep both entries intact
+                            by_id[it["id"]] = it
+                            new_items.append(it)
+                            continue
+                    old_key = it["exif_key"]
+                    existing_ids.discard(it["id"])
+                    existing_ids.add(target_id)
+                    it["id"] = target_id
+                    it["exif_key"] = resolved
+                    if not it["name"] or it["name"] == old_key:
+                        it["name"] = resolved
+                    counts["migrated"] += 1
+            if it["id"] in by_id and it["source"] in ("exif_camera", "exif_lens"):
+                tgt = by_id[it["id"]]
+                for fld in ("purchase_price", "current_value"):
+                    if tgt.get(fld) is None and it.get(fld) is not None:
+                        tgt[fld] = it[fld]
+                for fld in ("purchase_date", "sold_date"):
+                    if not tgt.get(fld) and it.get(fld):
+                        tgt[fld] = it[fld]
+                if it.get("notes") and it["notes"] not in (tgt.get("notes") or ""):
+                    tgt["notes"] = f"{tgt['notes']} | {it['notes']}".strip(" |") if tgt.get("notes") else it["notes"]
+                if not it.get("ignored") and tgt.get("ignored"):
+                    tgt["ignored"] = False
                 continue
-            resolved = _resolve_alias_target(normalizer, it["source"], it["exif_key"])
-            if not resolved or resolved == it["exif_key"]:
-                continue
-            target_id = f"{it['source']}:{resolved}"
-            if target_id in existing_ids:
-                continue
-            old_key = it["exif_key"]
-            existing_ids.discard(it["id"])
-            existing_ids.add(target_id)
-            it["id"] = target_id
-            it["exif_key"] = resolved
-            if not it["name"] or it["name"] == old_key:
-                it["name"] = resolved
-            counts["migrated"] += 1
+            by_id[it["id"]] = it
+            new_items.append(it)
+        out["items"] = new_items
+
+        # 3. Migrate manual items' linked_exif_keys
+        for it in out["items"]:
+            if it["source"] == "manual" and it.get("linked_exif_keys"):
+                tok = str(it["linked_exif_keys"][0])
+                if tok.startswith("camera:"):
+                    old_k = tok[len("camera:") :]
+                    res = _resolve_alias_target(normalizer, "exif_camera", old_k)
+                    if res and res != old_k:
+                        it["linked_exif_keys"] = [f"camera:{res}"]
+                elif tok.startswith("lens:"):
+                    old_k = tok[len("lens:") :]
+                    res = _resolve_alias_target(normalizer, "exif_lens", old_k)
+                    if res and res != old_k:
+                        it["linked_exif_keys"] = [f"lens:{res}"]
+
+    existing_ids = {it["id"] for it in out["items"]}
+    # Reconcile item['ignored'] flags with migrated ignored_set
+    for it in out["items"]:
+        if it["source"] in ("exif_camera", "exif_lens"):
+            if it["id"] in ignored_set:
+                it["ignored"] = True
+            elif it.get("ignored"):
+                ignored_set.add(it["id"])
+    out["ignored_exif_keys"] = sorted(ignored_set)
 
     if not snapshot:
         return out, counts
@@ -450,16 +554,20 @@ def evaluate_item_metrics(
     gross_daily_hold: Optional[float] = None
 
     if p_date is not None:
-        end_d = _parse_iso_date(item["sold_date"]) if item["status"] == "sold" else None
-        effective_end = end_d or ref_date
-        held_days = max(1, (effective_end - p_date).days + 1)
-        if purchase is not None:
-            gross_daily_hold = purchase / held_days
-        if net_dep is not None:
-            daily_cost = net_dep / held_days
-            monthly_cost = daily_cost * 30.4375
-            if purchase is not None and purchase > 0.0 and held_days >= 30:
-                annualized_rate = (net_dep / purchase) / (held_days / 365.0)
+        if item["status"] == "sold":
+            end_d = _parse_iso_date(item["sold_date"])
+            if end_d is not None and end_d >= p_date:
+                held_days = (end_d - p_date).days + 1
+        else:
+            held_days = max(1, (ref_date - p_date).days + 1)
+        if held_days is not None:
+            if purchase is not None:
+                gross_daily_hold = purchase / held_days
+            if net_dep is not None:
+                daily_cost = net_dep / held_days
+                monthly_cost = daily_cost * 30.4375
+                if purchase is not None and purchase > 0.0 and held_days >= 30:
+                    annualized_rate = (net_dep / purchase) / (held_days / 365.0)
 
     return {
         **item,
@@ -479,7 +587,7 @@ def evaluate_item_metrics(
         "gross_daily_hold": gross_daily_hold,
         "has_paired_valuation": purchase is not None and valuation is not None,
         "missing_valuation": purchase is not None and valuation is None,
-        "date_valid": p_date is not None,
+        "date_valid": held_days is not None,
     }
 
 
@@ -619,7 +727,17 @@ def evaluate_ledger_portfolio(
             "portfolio_daily_cost": portfolio_daily_cost if has_daily_cost else None,
             "active_owned_daily_cost": active_owned_daily_cost if has_active_daily_cost else None,
         },
-        "category_breakdown": [c for c in cat_map.values() if c["count"] > 0],
+        "category_breakdown": [
+            {
+                **c,
+                "purchase_sum": round(c["purchase_sum"], 2),
+                "paired_purchase_sum": round(c["paired_purchase_sum"], 2),
+                "valuation_sum": round(c["valuation_sum"], 2),
+                "net_dep": round(c["net_dep"], 2),
+            }
+            for c in cat_map.values()
+            if c["count"] > 0
+        ],
         "items": evaluated,
     }
 
@@ -685,8 +803,17 @@ def build_gear_payload(
         )
 
     totals_node = (eff_snap or {}).get("totals") or {}
-    cameras = sorted(k for k in ((eff_snap or {}).get("cameras") or {}).keys() if k and k != "Unknown Camera")
-    lenses = sorted(k for k in ((eff_snap or {}).get("lenses") or {}).keys() if k)
+    ignored_keys_set = {str(x).strip() for x in (ledger.get("ignored_exif_keys") or []) if str(x).strip()}
+    cameras = sorted(
+        k
+        for k in ((eff_snap or {}).get("cameras") or {}).keys()
+        if k and k != "Unknown Camera" and f"exif_camera:{k}" not in ignored_keys_set
+    )
+    lenses = sorted(
+        k
+        for k in ((eff_snap or {}).get("lenses") or {}).keys()
+        if k and f"exif_lens:{k}" not in ignored_keys_set
+    )
 
     return {
         "currency": str(ledger.get("currency") or "¥").strip() or "¥",
@@ -716,7 +843,12 @@ def build_gear_payload(
 
 
 def _safe_inline_json(obj: Any) -> str:
-    return json.dumps(obj, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
+    return (
+        json.dumps(obj, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        .replace("<", "\\u003c")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
 
 
 def render_gear_html_string(
@@ -735,10 +867,11 @@ def render_gear_html_string(
     runtime_obj = runtime if isinstance(runtime, dict) else {"mode": "report", "token": "", "apiBase": ""}
 
     tpl = Path(template_path).read_text(encoding="utf-8")
+    # Replace small static tokens BEFORE interpolating user-controlled JSON payload
     return (
-        tpl.replace("/*__GEAR_LEDGER_DATA__*/{}", f"/*__GEAR_LEDGER_DATA__*/{_safe_inline_json(payload)}")
-        .replace('/*__DEFAULT_LANG__*/"zh"', json.dumps(lang_code))
+        tpl.replace('/*__DEFAULT_LANG__*/"zh"', json.dumps(lang_code))
         .replace('/*__GEAR_RUNTIME__*/{"mode":"report"}', f"/*__GEAR_RUNTIME__*/{_safe_inline_json(runtime_obj)}")
+        .replace("/*__GEAR_LEDGER_DATA__*/{}", f"/*__GEAR_LEDGER_DATA__*/{_safe_inline_json(payload)}")
     )
 
 
@@ -765,5 +898,15 @@ def build_gear_report_html(
     )
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(html, encoding="utf-8")
+    tmp = out.with_name(f"{out.name}.{uuid.uuid4().hex[:6]}.tmp")
+    try:
+        tmp.write_text(html, encoding="utf-8")
+        os.replace(str(tmp), str(out))
+    except Exception:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+        raise
     return out

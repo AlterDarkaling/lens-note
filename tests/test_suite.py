@@ -778,9 +778,9 @@ class TestScannerAndReport(unittest.TestCase):
 
             node = shutil.which("node")
             if node:
-                m = re.search(r"<script>\n(.*?)\n</script>", html_text, re.S)
-                self.assertIsNotNone(m)
-                script_body = m.group(1)
+                scripts = re.findall(r"<script>\n(.*?)\n</script>", html_text, re.S)
+                self.assertTrue(scripts)
+                script_body = max(scripts, key=len)
                 idx = script_body.index("function fmtFnum(")
                 end_idx = script_body.index("function renderKPIs(")
                 snippet = (
@@ -2685,6 +2685,277 @@ class TestGearWebServer(unittest.TestCase):
                 self.assertTrue(get_gear_ledger_path(root).is_file())
             finally:
                 srv.stop()
+
+
+class TestComprehensiveAuditFixes(unittest.TestCase):
+    def test_archive_extraction_and_download_url_security(self) -> None:
+        import io
+        import tarfile
+        import zipfile
+        from src.exiftool_setup import _is_allowed_download_url, _safe_extract_tar, _safe_extract_zip
+
+        self.assertTrue(_is_allowed_download_url("https://exiftool.org/Image-ExifTool-13.00.tar.gz"))
+        self.assertTrue(_is_allowed_download_url("https://downloads.sourceforge.net/project/exiftool/foo.zip"))
+        self.assertFalse(_is_allowed_download_url("http://exiftool.org/insecure.tar.gz"))
+        self.assertFalse(_is_allowed_download_url("https://evil.example.com/exiftool.zip"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "out"
+            dest.mkdir()
+            # Reject tar symlink escape
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode="w") as tf:
+                info = tarfile.TarInfo("evil_link")
+                info.type = tarfile.SYMTYPE
+                info.linkname = "/etc/passwd"
+                tf.addfile(info)
+            buf.seek(0)
+            with tarfile.open(fileobj=buf, mode="r") as tf:
+                with self.assertRaises(RuntimeError):
+                    _safe_extract_tar(tf, dest)
+
+            # Reject zip traversal
+            zbuf = io.BytesIO()
+            with zipfile.ZipFile(zbuf, "w") as zf:
+                zf.writestr("../escape.txt", "boom")
+            zbuf.seek(0)
+            with zipfile.ZipFile(zbuf, "r") as zf:
+                with self.assertRaises(RuntimeError):
+                    _safe_extract_zip(zf, dest)
+
+    def test_scanner_heic_invalid_dates_and_cache_fallback_without_normalizer(self) -> None:
+        from src.exif_scanner import (
+            RENDERED_EXTS,
+            _parse_exif_datetime,
+            build_snapshot_from_exif_cache,
+        )
+
+        self.assertIn(".heic", RENDERED_EXTS)
+        self.assertEqual(_parse_exif_datetime("0000:00:00 00:00:00")[0], None)
+        self.assertEqual(_parse_exif_datetime("2026:02:30 12:00:00")[0], None)
+        ds, hr, ep, _ = _parse_exif_datetime("2026:06:15 09:30:00")
+        self.assertEqual((ds, hr), ("2026-06-15", 9))
+        self.assertIsNotNone(ep)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_file = Path(tmp) / "exif_cache.json"
+            sample = str(Path(tmp) / "backup" / "DSC0001.JPG").lower()
+            cache_file.write_text(
+                json.dumps(
+                    {
+                        "entries": {
+                            sample: {
+                                "meta": {
+                                    "ft": "JPEG",
+                                    "mk": "SONY",
+                                    "md": "ILCE-7M4",
+                                    "lm": "FE 35mm F1.4 GM",
+                                    "dt": "2026-06-01",
+                                    "hr": 10,
+                                    "ts": 100.0,
+                                    "rt": 4,
+                                    "pk": 0,
+                                }
+                            }
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            snap = build_snapshot_from_exif_cache(cache_file, normalizer=None)
+            self.assertIsNotNone(snap)
+            assert snap is not None
+            self.assertEqual(snap["totals"]["raw"]["shots"], 1)
+
+    def test_normalizer_gfx_action_and_nikon_lens_fixes(self) -> None:
+        norm = GearNormalizer(get_aliases_path(PROJECT_ROOT))
+        _, gtype_gfx, crop_gfx = norm.normalize_camera("FUJIFILM", "GFX 100S")
+        self.assertEqual(gtype_gfx, "camera")
+        self.assertAlmostEqual(crop_gfx, 0.79)
+
+        _, gtype_kiss, _ = norm.normalize_camera("Canon", "Canon EOS Kiss X3")
+        self.assertEqual(gtype_kiss, "camera")
+
+        lens = norm.normalize_lens("24.0 mm f/1.7", "", "", "", gear_type="camera", camera_name="Nikon Z 50")
+        self.assertNotIn("DJI", lens)
+
+    def test_ledger_dates_booleans_strict_load_and_alias_ignored_links(self) -> None:
+        from datetime import date
+        from src.gear_ledger import (
+            _clean_nonneg_int,
+            _clean_price,
+            _parse_iso_date,
+            build_gear_payload,
+            evaluate_item_metrics,
+            load_gear_ledger,
+            sync_snapshot_to_ledger,
+        )
+
+        self.assertIsNone(_clean_price(True))
+        self.assertIsNone(_clean_price(False))
+        self.assertEqual(_clean_nonneg_int(True), 0)
+        self.assertIsNone(_parse_iso_date("202611"))
+        self.assertIsNone(_parse_iso_date("2026125"))
+        self.assertEqual(_parse_iso_date("20261102"), date(2026, 11, 2))
+
+        sold_inv = evaluate_item_metrics(
+            {
+                "id": "manual:s1",
+                "name": "Lens",
+                "source": "manual",
+                "category": "lens",
+                "status": "sold",
+                "purchase_price": 5000,
+                "current_value": 4000,
+                "purchase_date": "2026/06/01",
+                "sold_date": "2026/01/01",
+            },
+            None,
+            as_of_date=date(2026, 12, 1),
+        )
+        self.assertIsNone(sold_inv["held_days"])
+        self.assertFalse(sold_inv["date_valid"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / "gear_ledger.json"
+            bad.write_text("{corrupt", encoding="utf-8")
+            with self.assertRaises(Exception):
+                load_gear_ledger(bad, strict=True)
+
+        norm = GearNormalizer(get_aliases_path(PROJECT_ROOT))
+        ledger = {
+            "version": 1,
+            "currency": "¥",
+            "ignored_exif_keys": ["exif_camera:ILCE-7M4"],
+            "items": [
+                {
+                    "id": "exif_camera:ILCE-7M4",
+                    "name": "ILCE-7M4",
+                    "source": "exif_camera",
+                    "exif_key": "ILCE-7M4",
+                    "category": "camera",
+                    "status": "owned",
+                    "purchase_price": 12000,
+                    "ignored": True,
+                },
+                {
+                    "id": "manual:flash",
+                    "name": "AD200",
+                    "source": "manual",
+                    "category": "lighting",
+                    "status": "owned",
+                    "allocation_mode": "linked_exif",
+                    "linked_exif_keys": ["camera:ILCE-7M4"],
+                },
+            ],
+        }
+        snap = {"cameras": {"Sony α7 IV": {"folded_shots": 100, "folded_keepers": 20}}, "lenses": {}}
+        synced, _ = sync_snapshot_to_ledger(ledger, snap, normalizer=norm)
+        self.assertIn("exif_camera:Sony α7 IV", synced["ignored_exif_keys"])
+        flash = next(x for x in synced["items"] if x["id"] == "manual:flash")
+        self.assertEqual(flash["linked_exif_keys"], ["camera:Sony α7 IV"])
+        payload = build_gear_payload(synced, snap, normalizer=norm)
+        self.assertNotIn("Sony α7 IV", payload["available_exif_links"]["cameras"])
+
+    def test_web_server_security_headers_and_validation(self) -> None:
+        import urllib.error
+        import urllib.request
+        from src.gear_web_server import GearWebServer
+
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            (td / "templates").mkdir()
+            shutil.copy(PROJECT_ROOT / "templates" / "gear_report_template.html", td / "templates" / "gear_report_template.html")
+            srv = GearWebServer(project_root=td, default_lang="zh")
+            url = srv.start()
+            try:
+                with urllib.request.urlopen(url, timeout=5) as resp:
+                    self.assertEqual(resp.headers.get("X-Content-Type-Options"), "nosniff")
+                    self.assertEqual(resp.headers.get("X-Frame-Options"), "DENY")
+                    self.assertEqual(resp.headers.get("Referrer-Policy"), "no-referrer")
+                    self.assertIn("default-src 'none'", resp.headers.get("Content-Security-Policy") or "")
+
+                with urllib.request.urlopen(f"{srv.base_url}/favicon.ico", timeout=5) as fav:
+                    self.assertEqual(fav.status, 204)
+
+                # /api/ping must reject query token
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(f"{srv.base_url}/api/ping?token={srv.token}", timeout=5)
+                self.assertEqual(ctx.exception.code, 403)
+
+                def _post(path: str, payload: dict) -> tuple[int, dict]:
+                    req = urllib.request.Request(
+                        f"{srv.base_url}{path}",
+                        data=json.dumps(payload).encode("utf-8"),
+                        headers={"Content-Type": "application/json", "X-LensNote-Token": srv.token},
+                        method="POST",
+                    )
+                    try:
+                        with urllib.request.urlopen(req, timeout=5) as r:
+                            return r.status, json.loads(r.read().decode("utf-8"))
+                    except urllib.error.HTTPError as e:
+                        return e.code, json.loads(e.read().decode("utf-8"))
+
+                self.assertEqual(_post("/api/ledger/item", {"name": "X", "purchase_price": True})[0], 400)
+                self.assertEqual(
+                    _post(
+                        "/api/ledger/item",
+                        {"name": "X", "status": "sold", "purchase_date": "2026/06/01", "sold_date": "2026/01/01"},
+                    )[0],
+                    400,
+                )
+                self.assertEqual(
+                    _post(
+                        "/api/ledger/item",
+                        {"name": "X", "allocation_mode": "custom_shots", "custom_shots": 10, "custom_keepers": 50},
+                    )[0],
+                    400,
+                )
+                self.assertEqual(_post("/api/ledger/item", {"id": "exif_camera:Fake", "name": "Fake"})[0], 400)
+                self.assertEqual(_post("/api/ledger/restore-ignored", {"keys": "exif_camera:A"})[0], 400)
+                self.assertEqual(
+                    _post("/api/import-json", {"ledger": {"items": [], "ignored_exif_keys": "bad"}})[0],
+                    400,
+                )
+            finally:
+                srv.stop()
+
+    def test_report_builder_backfills_rated_photos_and_escapes_tokens(self) -> None:
+        from src.report_builder import build_html_report, build_report_payload
+
+        ds = {
+            "photos": [
+                {
+                    "date": "2026-06-01",
+                    "hour": 10,
+                    "outing": "Trip __DEFAULT_LANG__ <!--x-->",
+                    "camera": "CamA",
+                    "lens": "LensA",
+                    "gear_type": "camera",
+                    "rating": 4,
+                    "pick": 1,
+                    "burst_rep": 1,
+                    "burst_rating": 4,
+                    "burst_pick": 1,
+                }
+            ],
+            "health": {},
+        }
+        payload = build_report_payload(ds)
+        self.assertEqual(payload["health"]["rated_photos"], 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "r.html"
+            build_html_report(ds, PROJECT_ROOT / "templates" / "report_template.html", out, default_lang="en")
+            txt = out.read_text(encoding="utf-8")
+            self.assertIn("__DEFAULT_LANG__", txt)
+            self.assertIn("\\u003c!--x-->", txt)
+
+    def test_i18n_mnemonic_and_normalization(self) -> None:
+        from src.i18n import t
+
+        self.assertIn("&&", t("en", "gui_btn_run"))
+        self.assertEqual(t("EN-US", "gui_btn_run"), "Generate && Open Report")
+        self.assertIn("扫描与生成", t("zh", "gui_workbench_snapshot_none"))
 
 
 if __name__ == "__main__":

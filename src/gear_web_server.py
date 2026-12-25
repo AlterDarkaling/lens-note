@@ -7,6 +7,7 @@ import json
 import math
 import secrets
 import threading
+import uuid
 from datetime import datetime
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -17,6 +18,7 @@ from urllib.parse import parse_qs, urlparse
 from .app_paths import (
     get_aliases_path,
     get_cache_path,
+    get_config_path,
     get_gear_ledger_path,
     get_gear_snapshot_path,
     get_gear_template_path,
@@ -43,9 +45,16 @@ from .gear_normalizer import GearNormalizer
 from .version import APP_VERSION
 
 
+_MAX_BODY_BYTES = 8 * 1024 * 1024
+_MAX_IMPORT_ITEMS = 5000
+_MAX_IMPORT_IGNORED = 5000
+
+
 def _validate_optional_price(val: Any) -> tuple[bool, Optional[float]]:
     if val is None or val == "":
         return True, None
+    if isinstance(val, bool):
+        return False, None
     try:
         num = float(val)
     except (TypeError, ValueError, OverflowError):
@@ -56,15 +65,40 @@ def _validate_optional_price(val: Any) -> tuple[bool, Optional[float]]:
 
 
 def _validate_optional_date(val: Any) -> tuple[bool, str]:
-    s = str(val or "").strip()
+    if val is None:
+        return True, ""
+    if not isinstance(val, str):
+        return False, ""
+    s = val.strip()
     if not s:
         return True, ""
-    for fmt in ("%Y/%m/%d", "%Y-%m-%d", "%Y%m%d"):
+    if s.isdigit():
+        if len(s) != 8:
+            return False, ""
+        try:
+            return True, datetime.strptime(s, "%Y%m%d").strftime("%Y/%m/%d")
+        except ValueError:
+            return False, ""
+    for fmt in ("%Y/%m/%d", "%Y-%m-%d"):
         try:
             return True, datetime.strptime(s, fmt).strftime("%Y/%m/%d")
         except ValueError:
             continue
     return False, ""
+
+
+def _validate_nonneg_int(val: Any) -> tuple[bool, int]:
+    if val is None or val == "":
+        return True, 0
+    if isinstance(val, bool):
+        return False, 0
+    if isinstance(val, int):
+        return (True, val) if val >= 0 else (False, 0)
+    if isinstance(val, float) and math.isfinite(val) and val.is_integer() and val >= 0:
+        return True, int(val)
+    if isinstance(val, str) and val.strip().isdigit():
+        return True, int(val.strip())
+    return False, 0
 
 
 class GearWebServer:
@@ -83,6 +117,7 @@ class GearWebServer:
         self.on_ledger_changed = on_ledger_changed
 
         self._lock = threading.Lock()
+        self._lifecycle_lock = threading.Lock()
         self._token = secrets.token_urlsafe(24)
         self._httpd: Optional[ThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
@@ -114,24 +149,51 @@ class GearWebServer:
             return ""
         return f"{self.base_url}/?token={self._token}"
 
-    def _build_normalizer(self) -> Optional[GearNormalizer]:
+    def _build_normalizer(self) -> GearNormalizer:
         try:
             aliases = get_aliases_path(self.project_root)
             user_aliases = get_user_aliases_path(self.project_root)
-            if aliases.is_file():
-                return GearNormalizer(aliases, user_aliases)
+            return GearNormalizer(aliases if aliases.is_file() else None, user_aliases if user_aliases.is_file() else None)
         except Exception:
-            pass
-        return None
+            return GearNormalizer()
 
     def _load_effective_snapshot(self, normalizer: Optional[GearNormalizer]) -> Optional[dict[str, Any]]:
+        norm = normalizer or GearNormalizer()
         snap_path = get_gear_snapshot_path(self.project_root)
         snap = load_gear_snapshot(snap_path)
         if snap is None:
             cache_path = get_cache_path(self.project_root)
             if cache_path.is_file():
-                snap = build_snapshot_from_exif_cache(cache_path, normalizer=normalizer)
+                cfg_roots: Optional[list[Path]] = None
+                cfg_excl: Optional[list[str]] = None
+                cfg_path = get_config_path(self.project_root)
+                if cfg_path.is_file():
+                    try:
+                        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+                        if isinstance(cfg, dict):
+                            if isinstance(cfg.get("PhotoRoots"), list):
+                                cfg_roots = [Path(r) for r in cfg["PhotoRoots"] if isinstance(r, str) and r.strip()]
+                            if isinstance(cfg.get("ExcludeFolders"), list):
+                                cfg_excl = [e for e in cfg["ExcludeFolders"] if isinstance(e, str) and e.strip()]
+                    except Exception:
+                        pass
+                snap = build_snapshot_from_exif_cache(cache_path, normalizer=norm, photo_roots=cfg_roots, exclude_folders=cfg_excl)
         return snap
+
+    def sync_snapshot(
+        self,
+        snapshot: Optional[dict[str, Any]],
+        normalizer: Optional[GearNormalizer] = None,
+    ) -> tuple[dict[str, Any], dict[str, int]]:
+        """Thread-safe snapshot sync helper for desktop GUI callers sharing gear_ledger.json."""
+        with self._lock:
+            norm = normalizer or self._build_normalizer()
+            ledger_path = get_gear_ledger_path(self.project_root)
+            ledger = load_gear_ledger(ledger_path, strict=True)
+            eff_snap = snapshot if snapshot is not None else self._load_effective_snapshot(norm)
+            synced, counts = sync_snapshot_to_ledger(ledger, eff_snap, normalizer=norm)
+            save_gear_ledger(ledger_path, synced)
+            return synced, counts
 
     def _build_state_response_unlocked(self, normalizer: Optional[GearNormalizer] = None) -> dict[str, Any]:
         norm = normalizer or self._build_normalizer()
@@ -168,11 +230,13 @@ class GearWebServer:
                 pass
 
     def _check_stale_unlocked(self, body: dict[str, Any], ledger: dict[str, Any]) -> Optional[dict[str, Any]]:
-        base_ts = body.get("base_updated_at")
-        if not base_ts:
+        if "base_updated_at" not in body or body["base_updated_at"] is None:
             return None
+        base_ts = body["base_updated_at"]
+        if not isinstance(base_ts, str):
+            return {"ok": False, "error": "invalid_base_updated_at"}
         cur_ts = str(ledger.get("updated_at") or "")
-        if cur_ts and str(base_ts) != cur_ts:
+        if cur_ts and base_ts != cur_ts:
             return {
                 "ok": False,
                 "error": "stale",
@@ -182,13 +246,21 @@ class GearWebServer:
 
     def start(self) -> str:
         """Start the local HTTP microservice on 127.0.0.1 with an ephemeral port."""
-        if self.is_running:
-            return self.launch_url
+        with self._lifecycle_lock:
+            if self.is_running:
+                return self.launch_url
+            self._token = secrets.token_urlsafe(24)
+            return self._start_unlocked()
 
+    def _start_unlocked(self) -> str:
         owner = self
 
         class _Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
+            timeout = 10
+
+            def version_string(self) -> str:
+                return "lens-note"
 
             def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
                 return
@@ -239,12 +311,16 @@ class GearWebServer:
                         return True
                 return False
 
-            def _send_json(self, code: int, payload: dict[str, Any]) -> None:
-                raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            def _send_json(self, code: int, payload: dict[str, Any], close: bool = False) -> None:
+                raw = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
                 self.send_response(code)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Content-Length", str(len(raw)))
                 self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                if close:
+                    self.send_header("Connection", "close")
+                    self.close_connection = True
                 self.end_headers()
                 self.wfile.write(raw)
 
@@ -254,109 +330,146 @@ class GearWebServer:
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(raw)))
                 self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("X-Frame-Options", "DENY")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.send_header(
+                    "Content-Security-Policy",
+                    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                    "img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+                )
                 if set_cookie:
                     self.send_header("Set-Cookie", f"ln_token={owner._token}; HttpOnly; SameSite=Strict; Path=/")
                 self.end_headers()
                 self.wfile.write(raw)
 
-            def _read_json_body(self) -> Optional[dict[str, Any]]:
+            def _read_json_body(self) -> tuple[int, Optional[dict[str, Any]]]:
+                te = (self.headers.get("Transfer-Encoding") or "").lower()
+                if "chunked" in te:
+                    return 411, None
                 try:
                     length = int(self.headers.get("Content-Length") or "0")
                 except ValueError:
-                    return None
-                if length <= 0 or length > 8 * 1024 * 1024:
-                    return {} if length == 0 else None
+                    return 400, None
+                if length < 0:
+                    return 400, None
+                if length > _MAX_BODY_BYTES:
+                    return 413, None
+                if length == 0:
+                    return 200, {}
                 raw = self.rfile.read(length)
+                if len(raw) != length:
+                    return 400, None
                 try:
                     obj = json.loads(raw.decode("utf-8"))
-                    return obj if isinstance(obj, dict) else None
+                    return (200, obj) if isinstance(obj, dict) else (400, None)
                 except Exception:
-                    return None
+                    return 400, None
 
             def do_GET(self) -> None:  # noqa: N802
-                if not self._is_valid_host():
-                    self._send_json(403, {"ok": False, "error": "invalid_host"})
-                    return
-                parsed = urlparse(self.path)
-                path = parsed.path
-
-                if path == "/":
-                    if not self._check_token(allow_query=True, allow_cookie=True):
-                        self._send_json(403, {"ok": False, "error": "invalid_token"})
+                try:
+                    if not self._is_valid_host():
+                        self._send_json(403, {"ok": False, "error": "invalid_host"})
                         return
-                    with owner._lock:
-                        norm = owner._build_normalizer()
-                        ledger = load_gear_ledger(get_gear_ledger_path(owner.project_root))
-                        snap = owner._load_effective_snapshot(norm)
-                        html = render_gear_html_string(
-                            ledger=ledger,
-                            snapshot=snap,
-                            template_path=get_gear_template_path(owner.project_root),
-                            default_lang=owner.default_lang,
-                            mode="workbench",
-                            runtime={
-                                "mode": "workbench",
-                                "token": owner._token,
-                                "apiBase": "",
-                                "defaultTheme": owner.default_theme,
-                            },
-                            normalizer=norm,
-                        )
-                    self._send_html(200, html, set_cookie=True)
-                    return
+                    parsed = urlparse(self.path)
+                    path = parsed.path
 
-                if path == "/api/ping":
-                    if not self._check_token(allow_query=True, allow_cookie=True):
-                        self._send_json(403, {"ok": False, "error": "invalid_token"})
+                    if path == "/favicon.ico":
+                        self.send_response(204)
+                        self.send_header("Content-Length", "0")
+                        self.send_header("Cache-Control", "max-age=86400")
+                        self.end_headers()
                         return
-                    with owner._lock:
-                        ledger = load_gear_ledger(get_gear_ledger_path(owner.project_root))
-                        updated_at = str(ledger.get("updated_at") or "")
-                    self._send_json(200, {"ok": True, "ledger_updated_at": updated_at})
-                    return
 
-                if path == "/api/state":
-                    if not self._check_token(allow_query=True, allow_cookie=True):
-                        self._send_json(403, {"ok": False, "error": "invalid_token"})
+                    if path == "/":
+                        if not self._check_token(allow_query=True, allow_cookie=True):
+                            self._send_json(403, {"ok": False, "error": "invalid_token"})
+                            return
+                        with owner._lock:
+                            norm = owner._build_normalizer()
+                            ledger = load_gear_ledger(get_gear_ledger_path(owner.project_root))
+                            snap = owner._load_effective_snapshot(norm)
+                            html = render_gear_html_string(
+                                ledger=ledger,
+                                snapshot=snap,
+                                template_path=get_gear_template_path(owner.project_root),
+                                default_lang=owner.default_lang,
+                                mode="folded",
+                                runtime={
+                                    "mode": "workbench",
+                                    "token": owner._token,
+                                    "apiBase": "",
+                                    "defaultTheme": owner.default_theme,
+                                },
+                                normalizer=norm,
+                            )
+                        self._send_html(200, html, set_cookie=True)
                         return
-                    with owner._lock:
-                        state = owner._build_state_response_unlocked()
-                    self._send_json(200, state)
-                    return
 
-                self._send_json(404, {"ok": False, "error": "not_found"})
+                    if path == "/api/ping":
+                        if not self._check_token(allow_query=False, allow_cookie=True):
+                            self._send_json(403, {"ok": False, "error": "invalid_token"})
+                            return
+                        with owner._lock:
+                            ledger = load_gear_ledger(get_gear_ledger_path(owner.project_root))
+                            updated_at = str(ledger.get("updated_at") or "")
+                        self._send_json(200, {"ok": True, "ledger_updated_at": updated_at})
+                        return
+
+                    if path == "/api/state":
+                        if not self._check_token(allow_query=False, allow_cookie=True):
+                            self._send_json(403, {"ok": False, "error": "invalid_token"})
+                            return
+                        with owner._lock:
+                            state = owner._build_state_response_unlocked()
+                        self._send_json(200, state)
+                        return
+
+                    self._send_json(404, {"ok": False, "error": "not_found"})
+                except Exception:
+                    try:
+                        self._send_json(500, {"ok": False, "error": "internal_error"}, close=True)
+                    except Exception:
+                        pass
 
             def do_POST(self) -> None:  # noqa: N802
-                if not self._is_valid_host() or not self._is_valid_origin():
-                    self._send_json(403, {"ok": False, "error": "invalid_origin"})
-                    return
-                if not self._check_token(allow_query=False, allow_cookie=False):
-                    self._send_json(403, {"ok": False, "error": "invalid_token"})
-                    return
+                try:
+                    if not self._is_valid_host() or not self._is_valid_origin():
+                        self._send_json(403, {"ok": False, "error": "invalid_origin"}, close=True)
+                        return
+                    if not self._check_token(allow_query=False, allow_cookie=False):
+                        self._send_json(403, {"ok": False, "error": "invalid_token"}, close=True)
+                        return
 
-                parsed = urlparse(self.path)
-                path = parsed.path
-                body = self._read_json_body()
-                if body is None:
-                    self._send_json(400, {"ok": False, "error": "invalid_json"})
-                    return
+                    parsed = urlparse(self.path)
+                    path = parsed.path
+                    status_code, body = self._read_json_body()
+                    if body is None:
+                        err = "payload_too_large" if status_code == 413 else ("length_required" if status_code == 411 else "invalid_json")
+                        self._send_json(status_code, {"ok": False, "error": err}, close=True)
+                        return
 
-                if path == "/api/ledger/item":
-                    self._handle_upsert_item(body)
-                elif path == "/api/ledger/delete":
-                    self._handle_delete_item(body)
-                elif path == "/api/ledger/restore-ignored":
-                    self._handle_restore_ignored(body)
-                elif path == "/api/ledger/sync":
-                    self._handle_sync()
-                elif path == "/api/ledger/settings":
-                    self._handle_settings(body)
-                elif path == "/api/export-html":
-                    self._handle_export_html(body)
-                elif path == "/api/import-json":
-                    self._handle_import_json(body)
-                else:
-                    self._send_json(404, {"ok": False, "error": "not_found"})
+                    if path == "/api/ledger/item":
+                        self._handle_upsert_item(body)
+                    elif path == "/api/ledger/delete":
+                        self._handle_delete_item(body)
+                    elif path == "/api/ledger/restore-ignored":
+                        self._handle_restore_ignored(body)
+                    elif path == "/api/ledger/sync":
+                        self._handle_sync(body)
+                    elif path == "/api/ledger/settings":
+                        self._handle_settings(body)
+                    elif path == "/api/export-html":
+                        self._handle_export_html(body)
+                    elif path == "/api/import-json":
+                        self._handle_import_json(body)
+                    else:
+                        self._send_json(404, {"ok": False, "error": "not_found"})
+                except Exception:
+                    try:
+                        self._send_json(500, {"ok": False, "error": "internal_error"}, close=True)
+                    except Exception:
+                        pass
 
             def _handle_upsert_item(self, body: dict[str, Any]) -> None:
                 ok_p, clean_p = _validate_optional_price(body.get("purchase_price"))
@@ -375,31 +488,50 @@ class GearWebServer:
                 if "sold_date" in body and not ok_sd:
                     self._send_json(400, {"ok": False, "error": "invalid_date"})
                     return
+                for sf in ("id", "name", "notes", "category", "status", "allocation_mode"):
+                    if sf in body and body[sf] is not None and not isinstance(body[sf], str):
+                        self._send_json(400, {"ok": False, "error": f"invalid_{sf}"})
+                        return
+                ok_cs, clean_cs = _validate_nonneg_int(body.get("custom_shots"))
+                if "custom_shots" in body and not ok_cs:
+                    self._send_json(400, {"ok": False, "error": "invalid_shots"})
+                    return
+                ok_ck, clean_ck = _validate_nonneg_int(body.get("custom_keepers"))
+                if "custom_keepers" in body and not ok_ck:
+                    self._send_json(400, {"ok": False, "error": "invalid_shots"})
+                    return
 
                 with owner._lock:
                     ledger_path = get_gear_ledger_path(owner.project_root)
-                    ledger = load_gear_ledger(ledger_path)
+                    try:
+                        ledger = load_gear_ledger(ledger_path, strict=True)
+                    except Exception:
+                        self._send_json(503, {"ok": False, "error": "ledger_read_error"})
+                        return
                     stale = owner._check_stale_unlocked(body, ledger)
                     if stale is not None:
-                        self._send_json(409, stale)
+                        self._send_json(400 if stale.get("error") == "invalid_base_updated_at" else 409, stale)
                         return
 
-                    item_id = str(body.get("id") or "").strip()
+                    item_id = (body.get("id") or "").strip()
                     existing = next((it for it in (ledger.get("items") or []) if it.get("id") == item_id), None)
 
                     if existing is not None:
+                        if existing.get("ignored"):
+                            self._send_json(409, {"ok": False, "error": "item_ignored"})
+                            return
                         merged = dict(existing)
                         is_exif = merged.get("source") in ("exif_camera", "exif_lens")
                         if not is_exif and "name" in body:
-                            nm = str(body.get("name") or "").strip()
+                            nm = (body.get("name") or "").strip()[:200]
                             if not nm:
                                 self._send_json(400, {"ok": False, "error": "empty_name"})
                                 return
                             merged["name"] = nm
-                        if not is_exif and "category" in body and str(body["category"]) in GEAR_CATEGORIES:
-                            merged["category"] = str(body["category"])
-                        if "status" in body and str(body["status"]) in GEAR_STATUSES:
-                            merged["status"] = str(body["status"])
+                        if not is_exif and "category" in body and body["category"] in GEAR_CATEGORIES:
+                            merged["category"] = body["category"]
+                        if "status" in body and body["status"] in GEAR_STATUSES:
+                            merged["status"] = body["status"]
                         if "purchase_price" in body:
                             merged["purchase_price"] = clean_p
                         if "current_value" in body:
@@ -408,36 +540,71 @@ class GearWebServer:
                             merged["purchase_date"] = clean_pd
                         if "sold_date" in body:
                             merged["sold_date"] = clean_sd
+                        if merged["status"] == "sold" and merged.get("purchase_date") and merged.get("sold_date"):
+                            if merged["sold_date"] < merged["purchase_date"]:
+                                self._send_json(400, {"ok": False, "error": "sold_before_purchase"})
+                                return
                         if "notes" in body:
-                            merged["notes"] = str(body.get("notes") or "")[:500].strip()
+                            merged["notes"] = (body.get("notes") or "")[:500].strip()
                         if not is_exif:
                             if "allocation_mode" in body:
-                                merged["allocation_mode"] = str(body["allocation_mode"])
-                            if "linked_exif_keys" in body and isinstance(body["linked_exif_keys"], list):
-                                merged["linked_exif_keys"] = body["linked_exif_keys"]
+                                merged["allocation_mode"] = body["allocation_mode"]
+                            if "linked_exif_keys" in body:
+                                raw_links = body["linked_exif_keys"]
+                                if not isinstance(raw_links, list):
+                                    self._send_json(400, {"ok": False, "error": "invalid_linked_exif_keys"})
+                                    return
+                                clean_links = [
+                                    str(x).strip()
+                                    for x in raw_links
+                                    if isinstance(x, str) and str(x).strip().startswith(("camera:", "lens:"))
+                                ]
+                                merged["linked_exif_keys"] = clean_links[:1]
                             if "custom_shots" in body:
-                                merged["custom_shots"] = body["custom_shots"]
+                                merged["custom_shots"] = clean_cs
                             if "custom_keepers" in body:
-                                merged["custom_keepers"] = body["custom_keepers"]
+                                merged["custom_keepers"] = clean_ck
+                            if int(merged.get("custom_keepers") or 0) > int(merged.get("custom_shots") or 0):
+                                self._send_json(400, {"ok": False, "error": "keepers_exceed_shots"})
+                                return
                         saved_id = merged["id"]
                         next_ledger = upsert_manual_item(ledger, merged)
                     else:
-                        nm = str(body.get("name") or "").strip()
+                        if item_id.startswith(("exif_camera:", "exif_lens:")):
+                            self._send_json(400, {"ok": False, "error": "reserved_exif_id"})
+                            return
+                        nm = (body.get("name") or "").strip()[:200]
                         if not nm:
                             self._send_json(400, {"ok": False, "error": "empty_name"})
                             return
-                        cat = str(body.get("category") or "lighting").strip()
+                        cat = (body.get("category") or "lighting").strip()
                         if cat not in GEAR_CATEGORIES:
                             cat = "accessory"
-                        status = str(body.get("status") or "owned").strip()
+                        status = (body.get("status") or "owned").strip()
                         if status not in GEAR_STATUSES:
                             status = "owned"
-                        alloc = str(body.get("allocation_mode") or "global").strip()
+                        if status == "sold" and clean_pd and clean_sd and clean_sd < clean_pd:
+                            self._send_json(400, {"ok": False, "error": "sold_before_purchase"})
+                            return
+                        alloc = (body.get("allocation_mode") or "global").strip()
                         if alloc not in ("global", "linked_exif", "custom_shots"):
                             alloc = "global"
+                        if clean_ck > clean_cs:
+                            self._send_json(400, {"ok": False, "error": "keepers_exceed_shots"})
+                            return
+                        raw_links = body.get("linked_exif_keys") or []
+                        clean_links = (
+                            [
+                                str(x).strip()
+                                for x in raw_links
+                                if isinstance(x, str) and str(x).strip().startswith(("camera:", "lens:"))
+                            ][:1]
+                            if isinstance(raw_links, list)
+                            else []
+                        )
                         new_item = normalize_ledger_item(
                             {
-                                "id": item_id or "",
+                                "id": f"manual:{uuid.uuid4().hex[:10]}",
                                 "name": nm,
                                 "source": "manual",
                                 "category": cat,
@@ -447,10 +614,10 @@ class GearWebServer:
                                 "purchase_date": clean_pd,
                                 "sold_date": clean_sd if status == "sold" else "",
                                 "allocation_mode": alloc,
-                                "linked_exif_keys": body.get("linked_exif_keys") or [],
-                                "custom_shots": body.get("custom_shots") or 0,
-                                "custom_keepers": body.get("custom_keepers") or 0,
-                                "notes": str(body.get("notes") or "")[:500].strip(),
+                                "linked_exif_keys": clean_links,
+                                "custom_shots": clean_cs,
+                                "custom_keepers": clean_ck,
+                                "notes": (body.get("notes") or "")[:500].strip(),
                             }
                         )
                         saved_id = new_item["id"]
@@ -462,16 +629,21 @@ class GearWebServer:
                 self._send_json(200, {**state, "saved_item_id": saved_id})
 
             def _handle_delete_item(self, body: dict[str, Any]) -> None:
-                item_id = str(body.get("id") or "").strip()
-                if not item_id:
+                raw_id = body.get("id")
+                if not isinstance(raw_id, str) or not raw_id.strip():
                     self._send_json(400, {"ok": False, "error": "missing_id"})
                     return
+                item_id = raw_id.strip()
                 with owner._lock:
                     ledger_path = get_gear_ledger_path(owner.project_root)
-                    ledger = load_gear_ledger(ledger_path)
+                    try:
+                        ledger = load_gear_ledger(ledger_path, strict=True)
+                    except Exception:
+                        self._send_json(503, {"ok": False, "error": "ledger_read_error"})
+                        return
                     stale = owner._check_stale_unlocked(body, ledger)
                     if stale is not None:
-                        self._send_json(409, stale)
+                        self._send_json(400 if stale.get("error") == "invalid_base_updated_at" else 409, stale)
                         return
                     if not any(it.get("id") == item_id for it in (ledger.get("items") or [])):
                         self._send_json(404, {"ok": False, "error": "not_found"})
@@ -485,15 +657,22 @@ class GearWebServer:
             def _handle_restore_ignored(self, body: dict[str, Any]) -> None:
                 raw_keys = body.get("keys")
                 keys: Optional[list[str]] = None
-                if isinstance(raw_keys, list):
-                    keys = [str(k).strip() for k in raw_keys if str(k).strip()]
+                if raw_keys is not None:
+                    if not isinstance(raw_keys, list) or not all(isinstance(k, str) for k in raw_keys):
+                        self._send_json(400, {"ok": False, "error": "invalid_keys"})
+                        return
+                    keys = [k.strip() for k in raw_keys if k.strip()]
                 with owner._lock:
                     norm = owner._build_normalizer()
                     ledger_path = get_gear_ledger_path(owner.project_root)
-                    ledger = load_gear_ledger(ledger_path)
+                    try:
+                        ledger = load_gear_ledger(ledger_path, strict=True)
+                    except Exception:
+                        self._send_json(503, {"ok": False, "error": "ledger_read_error"})
+                        return
                     stale = owner._check_stale_unlocked(body, ledger)
                     if stale is not None:
-                        self._send_json(409, stale)
+                        self._send_json(400 if stale.get("error") == "invalid_base_updated_at" else 409, stale)
                         return
                     restored = restore_ignored_exif_keys(ledger, keys=keys)
                     snap = owner._load_effective_snapshot(norm)
@@ -503,11 +682,19 @@ class GearWebServer:
                 owner._notify_changed()
                 self._send_json(200, {**state, "sync_counts": counts})
 
-            def _handle_sync(self) -> None:
+            def _handle_sync(self, body: dict[str, Any]) -> None:
                 with owner._lock:
                     norm = owner._build_normalizer()
                     ledger_path = get_gear_ledger_path(owner.project_root)
-                    ledger = load_gear_ledger(ledger_path)
+                    try:
+                        ledger = load_gear_ledger(ledger_path, strict=True)
+                    except Exception:
+                        self._send_json(503, {"ok": False, "error": "ledger_read_error"})
+                        return
+                    stale = owner._check_stale_unlocked(body, ledger)
+                    if stale is not None:
+                        self._send_json(400 if stale.get("error") == "invalid_base_updated_at" else 409, stale)
+                        return
                     snap = owner._load_effective_snapshot(norm)
                     synced, counts = sync_snapshot_to_ledger(ledger, snap, normalizer=norm)
                     save_gear_ledger(ledger_path, synced)
@@ -516,16 +703,24 @@ class GearWebServer:
                 self._send_json(200, {**state, "sync_counts": counts})
 
             def _handle_settings(self, body: dict[str, Any]) -> None:
-                cur = str(body.get("currency") or "").strip()
+                raw_cur = body.get("currency")
+                if not isinstance(raw_cur, str):
+                    self._send_json(400, {"ok": False, "error": "invalid_currency"})
+                    return
+                cur = raw_cur.strip()
                 if not cur or len(cur) > 8:
                     self._send_json(400, {"ok": False, "error": "invalid_currency"})
                     return
                 with owner._lock:
                     ledger_path = get_gear_ledger_path(owner.project_root)
-                    ledger = load_gear_ledger(ledger_path)
+                    try:
+                        ledger = load_gear_ledger(ledger_path, strict=True)
+                    except Exception:
+                        self._send_json(503, {"ok": False, "error": "ledger_read_error"})
+                        return
                     stale = owner._check_stale_unlocked(body, ledger)
                     if stale is not None:
-                        self._send_json(409, stale)
+                        self._send_json(400 if stale.get("error") == "invalid_base_updated_at" else 409, stale)
                         return
                     ledger["currency"] = cur
                     save_gear_ledger(ledger_path, ledger)
@@ -543,6 +738,10 @@ class GearWebServer:
                     out_dir = get_output_dir(owner.project_root)
                     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
                     out_path = out_dir / f"lens-note-gear-assets-{stamp}.html"
+                    seq = 1
+                    while out_path.exists():
+                        out_path = out_dir / f"lens-note-gear-assets-{stamp}-{seq}.html"
+                        seq += 1
                     built = build_gear_report_html(
                         ledger=ledger,
                         snapshot=snap,
@@ -559,16 +758,54 @@ class GearWebServer:
                 if not isinstance(raw_ledger, dict) or not isinstance(raw_ledger.get("items"), list):
                     self._send_json(400, {"ok": False, "error": "invalid_ledger_json"})
                     return
+                if len(raw_ledger["items"]) > _MAX_IMPORT_ITEMS:
+                    self._send_json(400, {"ok": False, "error": "too_many_items"})
+                    return
+                raw_ignored = raw_ledger.get("ignored_exif_keys")
+                if raw_ignored is not None:
+                    if not isinstance(raw_ignored, list) or not all(isinstance(x, str) for x in raw_ignored):
+                        self._send_json(400, {"ok": False, "error": "invalid_ignored_keys"})
+                        return
+                    if len(raw_ignored) > _MAX_IMPORT_IGNORED:
+                        self._send_json(400, {"ok": False, "error": "too_many_ignored_keys"})
+                raw_cur = raw_ledger.get("currency")
+                if raw_cur is not None and not isinstance(raw_cur, str):
+                    self._send_json(400, {"ok": False, "error": "invalid_currency"})
+                    return
+                for it in raw_ledger["items"]:
+                    if not isinstance(it, dict):
+                        self._send_json(400, {"ok": False, "error": "invalid_item"})
+                        return
                 with owner._lock:
                     ledger_path = get_gear_ledger_path(owner.project_root)
-                    cur_str = str(raw_ledger.get("currency") or "¥").strip()[:8] or "¥"
+                    try:
+                        existing = load_gear_ledger(ledger_path, strict=True)
+                    except Exception:
+                        existing = {"updated_at": ""}
+                    stale = owner._check_stale_unlocked(body, existing)
+                    if stale is not None:
+                        self._send_json(400 if stale.get("error") == "invalid_base_updated_at" else 409, stale)
+                        return
+                    cur_str = (raw_cur or "¥").strip()[:8] or "¥"
+                    ignored_set = {x.strip() for x in (raw_ignored or []) if x.strip()}
+                    dedup_by_id: dict[str, dict[str, Any]] = {}
+                    for raw_it in raw_ledger["items"]:
+                        ni = normalize_ledger_item(raw_it)
+                        ni["name"] = ni["name"][:200]
+                        ni["notes"] = ni["notes"][:500]
+                        if ni["source"] in ("exif_camera", "exif_lens"):
+                            if ni["id"] in ignored_set:
+                                ni["ignored"] = True
+                            elif ni.get("ignored"):
+                                ignored_set.add(ni["id"])
+                        else:
+                            ni["ignored"] = False
+                        dedup_by_id[ni["id"]] = ni
                     cleaned = {
                         "version": 1,
                         "currency": cur_str,
-                        "ignored_exif_keys": sorted(
-                            {str(x).strip() for x in (raw_ledger.get("ignored_exif_keys") or []) if str(x).strip()}
-                        ),
-                        "items": [normalize_ledger_item(it) for it in raw_ledger["items"] if isinstance(it, dict)],
+                        "ignored_exif_keys": sorted(ignored_set),
+                        "items": list(dedup_by_id.values()),
                     }
                     save_gear_ledger(ledger_path, cleaned)
                     state = owner._build_state_response_unlocked()
@@ -583,10 +820,11 @@ class GearWebServer:
 
     def stop(self) -> None:
         """Stop the local HTTP server gracefully."""
-        httpd = self._httpd
-        th = self._thread
-        self._httpd = None
-        self._thread = None
+        with self._lifecycle_lock:
+            httpd = self._httpd
+            th = self._thread
+            self._httpd = None
+            self._thread = None
         if httpd is not None:
             try:
                 httpd.shutdown()

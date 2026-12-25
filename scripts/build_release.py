@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -21,14 +22,22 @@ if str(PROJECT_ROOT) not in sys.path:
 from src.exiftool_setup import install_exiftool
 
 
-def format_archive_name(version: str, sys_platform: str = sys.platform) -> str:
-    """Return canonical portable release filename for the current OS."""
+def format_archive_name(
+    version: str,
+    sys_platform: str = sys.platform,
+    machine: Optional[str] = None,
+) -> str:
+    """Return canonical portable release filename for the current OS and architecture."""
     ver = (version or "dev").strip() or "dev"
+    m = (machine or "").lower()
     if sys_platform == "win32":
-        return f"lens-note-{ver}-windows-x64.zip"
+        arch = "arm64" if m in ("arm64", "aarch64") else "x64"
+        return f"lens-note-{ver}-windows-{arch}.zip"
     if sys_platform == "darwin":
-        return f"lens-note-{ver}-macos-arm64.zip"
-    return f"lens-note-{ver}-linux-x64.tar.gz"
+        arch = "x64" if m in ("x86_64", "amd64") else "arm64"
+        return f"lens-note-{ver}-macos-{arch}.zip"
+    arch = "arm64" if m in ("arm64", "aarch64") else "x64"
+    return f"lens-note-{ver}-linux-{arch}.tar.gz"
 
 
 def stage_exiftool_tools(tools_dir: Path, archive_path: Optional[str] = None) -> str:
@@ -51,7 +60,11 @@ def _copy_tools_into_bundle(staged_tools: Path, bundle_tools: Path) -> None:
         os.chmod(posix_et, 0o755)
 
 
-def _verify_built_smoke(exe_path: Path) -> None:
+def _verify_built_smoke(
+    exe_path: Path,
+    bundle_root: Optional[Path] = None,
+    expected_version: Optional[str] = None,
+) -> None:
     with tempfile.TemporaryDirectory(prefix="lens_note_smoke_") as tmp:
         smoke_json = Path(tmp) / "smoke.json"
         proc = subprocess.run(
@@ -70,6 +83,18 @@ def _verify_built_smoke(exe_path: Path) -> None:
             and data.get("exiftool_ok")
         ):
             raise RuntimeError(f"Smoke test reported incomplete bundle: {data}")
+        if bundle_root is not None:
+            if not data.get("frozen"):
+                raise RuntimeError(f"Smoke test expected frozen=True: {data}")
+            et_path = Path(data.get("exiftool_path") or "").resolve()
+            if bundle_root.resolve() not in et_path.parents:
+                raise RuntimeError(f"Bundled ExifTool not resolved inside bundle ({et_path}): {data}")
+        if expected_version and data.get("version") != expected_version:
+            raise RuntimeError(f"Smoke test version mismatch (expected {expected_version}): {data}")
+        if "pyside6_ok" in data and not data.get("pyside6_ok"):
+            raise RuntimeError(f"Smoke test reported PySide6 missing: {data}")
+        if "workbench_ok" in data and not data.get("workbench_ok"):
+            raise RuntimeError(f"Smoke test reported GearWebServer failure: {data}")
         print(f"[SMOKE OK] {data}")
 
 
@@ -152,15 +177,18 @@ def build_release(
             _copy_tools_into_bundle(staging_tools, bundle_tools)
 
         if not skip_smoke:
-            _verify_built_smoke(built_exe)
+            _verify_built_smoke(built_exe, bundle_root=bundle_root, expected_version=ver)
 
-        archive_path = out_dir / format_archive_name(ver, sys.platform)
+        archive_path = out_dir / format_archive_name(ver, sys.platform, platform.machine())
         packed = _pack_archive(bundle_root, archive_path)
         print(f"[PACKED] {packed} ({packed.stat().st_size / (1024 * 1024):.1f} MB)")
         return packed
     finally:
         if not keep_version:
             version_file.write_text(orig_version_text, encoding="utf-8")
+        staging_root = PROJECT_ROOT / ".release_staging"
+        if staging_root.exists():
+            shutil.rmtree(staging_root, ignore_errors=True)
 
 
 def main(argv: Optional[list[str]] = None) -> int:

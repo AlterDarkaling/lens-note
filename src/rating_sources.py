@@ -36,9 +36,19 @@ def merge_rating_pair(
     return r, p
 
 
+def _safe_mtime(path: Path) -> float:
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
 def _sqlite_ro_connect(db_path: Path, timeout: float = 5.0) -> sqlite3.Connection:
-    uri = db_path.resolve().as_uri() + "?mode=ro"
-    return sqlite3.connect(uri, uri=True, timeout=timeout)
+    uri = db_path.resolve().as_uri()
+    # SQLite rejects non-localhost URI authorities (Windows UNC shares): rewrite file://host/share -> file:////host/share
+    if uri.startswith("file://") and not uri.startswith("file:///"):
+        uri = "file:////" + uri[len("file://") :]
+    return sqlite3.connect(uri + "?mode=ro", uri=True, timeout=timeout)
 
 
 def _norm_dir_key(dir_path: str) -> str:
@@ -57,7 +67,10 @@ def _dir_in_scopes(dir_lower: str, scope_norms: list[str]) -> bool:
     if not scope_norms:
         return True
     for s in scope_norms:
-        if dir_lower == s or dir_lower.startswith(s + os.sep) or dir_lower.startswith(s + "/"):
+        if s == "/":
+            if dir_lower.startswith("/"):
+                return True
+        elif dir_lower == s or dir_lower.startswith(s + os.sep) or dir_lower.startswith(s + "/"):
             return True
     return False
 
@@ -137,7 +150,7 @@ def discover_lightroom_catalogs(
                         cands.append(item)
         except OSError:
             continue
-        cands.sort(key=lambda x: x.stat().st_mtime, reverse=True)
+        cands.sort(key=_safe_mtime, reverse=True)
         if cands:
             _append_extra_file(found, seen, cands[0])
     for raw in extra_catalogs or []:
@@ -201,7 +214,7 @@ def discover_capture_one_catalogs(
         ep = Path(raw)
         if ep.is_file() and ep.suffix.lower() in (".cocatalogdb", ".cosessiondb"):
             _append_extra_file(found, seen, ep)
-    found.sort(key=lambda x: x.stat().st_mtime, reverse=True)
+    found.sort(key=_safe_mtime, reverse=True)
     return found[:10]
 
 
@@ -241,7 +254,7 @@ def discover_pixcake_dbs(
         ep = Path(raw)
         if ep.is_file() and ep.name.lower() == "project.db":
             _append_extra_file(found, seen, ep)
-    found.sort(key=lambda x: x.stat().st_mtime, reverse=True)
+    found.sort(key=_safe_mtime, reverse=True)
     return found
 
 
@@ -280,7 +293,7 @@ def discover_pixpretty_dbs(
         ep = Path(raw)
         if ep.is_file() and ep.name.lower().startswith("projects") and ep.suffix.lower() == ".db":
             _append_extra_file(found, seen, ep)
-    found.sort(key=lambda x: x.stat().st_mtime, reverse=True)
+    found.sort(key=_safe_mtime, reverse=True)
     return found
 
 
@@ -296,24 +309,32 @@ def discover_luminar_catalogs(
         return []
 
     search_dirs: list[Path] = []
+    seen_dirs: set[str] = set()
+
+    def _add_search_dir(cand: Path) -> None:
+        if not cand.is_dir():
+            return
+        k = str(cand.resolve()).lower()
+        if k not in seen_dirs:
+            seen_dirs.add(k)
+            search_dirs.append(cand)
+
     for root in photo_roots:
         r = root.resolve()
-        if r.is_dir():
-            search_dirs.append(r)
+        _add_search_dir(r)
         parent = r.parent
         if parent.is_dir():
-            search_dirs.append(parent)
             try:
                 for sub in parent.iterdir():
                     if sub.is_dir() and sub.name.lower().startswith("luminar neo"):
-                        search_dirs.append(sub)
+                        _add_search_dir(sub)
             except OSError:
                 pass
     for sp in _windows_special_dirs():
         try:
             for sub in sp.iterdir():
                 if sub.is_dir() and sub.name.lower().startswith("luminar neo"):
-                    search_dirs.append(sub)
+                    _add_search_dir(sub)
         except OSError:
             pass
 
@@ -336,7 +357,7 @@ def discover_luminar_catalogs(
         ep = Path(raw)
         if ep.is_file() and ep.suffix.lower() == ".luminarneo":
             _append_extra_file(found, seen, ep)
-    found.sort(key=lambda x: x.stat().st_mtime, reverse=True)
+    found.sort(key=_safe_mtime, reverse=True)
     return found[:10]
 
 
@@ -365,7 +386,8 @@ def read_lightroom_ratings(
     con = _sqlite_ro_connect(cat_path)
     try:
         for absp, pfr, bn, rt, pk in con.execute(sql):
-            full_dir = os.path.join(absp or "", pfr or "")
+            pfr_clean = (pfr or "").replace("\\", os.sep).replace("/", os.sep).lstrip("\\/")
+            full_dir = os.path.join(absp or "", pfr_clean)
             dkey = _norm_dir_key(full_dir)
             if scope_norms and not _dir_in_scopes(dkey, scope_norms):
                 continue
@@ -553,7 +575,8 @@ def read_pixpretty_ratings(
                         rel_win = rel_raw.replace("/", "\\").lstrip("\\/")
                         fullp = os.path.normpath(os.path.join(guid_to_drive[rkey], rel_win))
                     elif re.match(r"^[a-zA-Z]:([\\/]|$)", rid_raw):
-                        drv = rid_raw[:2] + "\\"
+                        rid_win = rid_raw.replace("/", "\\")
+                        drv = (rid_win + "\\") if len(rid_win) == 2 else rid_win
                         rel_win = rel_raw.replace("/", "\\").lstrip("\\/")
                         fullp = os.path.normpath(os.path.join(drv, rel_win))
                     elif re.match(r"^[a-zA-Z]:[\\/]", rel_raw.replace("/", "\\")):

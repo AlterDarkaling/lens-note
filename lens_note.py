@@ -5,8 +5,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
+import threading
+import traceback
 import webbrowser
 from pathlib import Path
 from typing import Optional
@@ -55,20 +58,30 @@ def load_local_config() -> dict:
     return {}
 
 
+def _normalize_cli_path(raw: str) -> str:
+    """Strip surrounding quotes and normalize bare Windows drive letter 'D:' to 'D:\\'."""
+    s = (raw or "").strip().strip('"')
+    if sys.platform == "win32" and re.fullmatch(r"[A-Za-z]:", s):
+        s += "\\"
+    return s
+
+
+def _as_str_list(val: object) -> list[str]:
+    if not isinstance(val, list):
+        return []
+    return [str(x).strip() for x in val if isinstance(x, (str, Path)) and str(x).strip()]
+
+
 def save_local_config(photo_roots: list[str], exclude_folders: list[str], lang: str) -> None:
     cfg_path = get_config_path(PROJECT_ROOT)
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
-    existing = load_local_config()
-    payload = {
-        "PhotoRoots": photo_roots,
-        "ExcludeFolders": exclude_folders,
-        "Lang": lang,
-    }
-    if existing.get("Theme"):
-        payload["Theme"] = existing["Theme"]
-    if existing.get("CustomCatalogs"):
-        payload["CustomCatalogs"] = existing["CustomCatalogs"]
-    cfg_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    payload = dict(load_local_config())
+    payload["PhotoRoots"] = photo_roots
+    payload["ExcludeFolders"] = exclude_folders
+    payload["Lang"] = lang
+    tmp = cfg_path.with_name(f".{cfg_path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, cfg_path)
 
 
 def open_in_browser(html_path: Path) -> None:
@@ -144,11 +157,18 @@ def run_build(
     out = output_path if output_path else (get_output_dir(PROJECT_ROOT) / make_output_filename(roots))
     built = build_html_report(dataset, get_template_path(PROJECT_ROOT), out, default_lang=lang)
     snap_path = get_gear_snapshot_path(PROJECT_ROOT)
-    cfg_roots = [str(x) for x in (load_local_config().get("PhotoRoots") or [])]
-    if should_update_gear_snapshot(roots, cfg_roots, snap_path, force_update=bool(update_gear_snapshot)):
+    cfg_roots = _as_str_list(load_local_config().get("PhotoRoots"))
+    should_snap = False
+    if update_gear_snapshot is True:
+        should_snap = True
+    elif update_gear_snapshot is None and use_db:
+        should_snap = should_update_gear_snapshot(roots, cfg_roots, snap_path, force_update=False)
+    if should_snap and dataset.get("photos"):
         snap = aggregate_gear_usage_snapshot(dataset.get("photos", []), [str(r.resolve()) for r in roots])
         snap_path.parent.mkdir(parents=True, exist_ok=True)
-        snap_path.write_text(json.dumps(snap, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp_snap = snap_path.with_name(f".{snap_path.name}.{os.getpid()}.tmp")
+        tmp_snap.write_text(json.dumps(snap, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp_snap, snap_path)
     print(t(lang, "build_done", str(built)))
     if auto_open:
         print(t(lang, "opening_browser"))
@@ -179,6 +199,28 @@ def run_smoke_test(out_json: Path, explicit_exiftool: Optional[str] = None) -> i
         except Exception:
             et_ok = False
 
+    wb_ok = False
+    try:
+        srv = GearWebServer(project_root=PROJECT_ROOT, default_lang="zh")
+        url = srv.start()
+        try:
+            import urllib.request
+
+            with urllib.request.urlopen(url, timeout=5) as resp:
+                wb_ok = resp.status == 200
+        finally:
+            srv.stop()
+    except Exception:
+        wb_ok = False
+
+    pyside_ok = False
+    try:
+        import PySide6  # noqa: F401
+
+        pyside_ok = True
+    except Exception:
+        pyside_ok = False
+
     payload = {
         "version": APP_VERSION,
         "frozen": is_frozen(),
@@ -188,10 +230,12 @@ def run_smoke_test(out_json: Path, explicit_exiftool: Optional[str] = None) -> i
         "exiftool_ok": et_ok,
         "exiftool_path": et_path or "",
         "exiftool_version": et_ver,
+        "pyside6_ok": pyside_ok,
+        "workbench_ok": wb_ok,
     }
     out_json.parent.mkdir(parents=True, exist_ok=True)
     out_json.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    return 0 if (tpl_ok and gear_tpl_ok and aliases_ok and et_ok) else 1
+    return 0 if (tpl_ok and gear_tpl_ok and aliases_ok and et_ok and pyside_ok and wb_ok) else 1
 
 
 def interactive_menu(args: argparse.Namespace) -> int:
@@ -200,14 +244,17 @@ def interactive_menu(args: argparse.Namespace) -> int:
     if lang not in ("zh", "en"):
         lang = "zh"
 
-    photo_roots: list[str] = [str(Path(r).resolve()) for r in cfg.get("PhotoRoots", []) if Path(r).is_dir()]
-    exclude_folders: list[str] = list(cfg.get("ExcludeFolders", []))
+    photo_roots: list[str] = [str(Path(r).resolve()) for r in _as_str_list(cfg.get("PhotoRoots")) if Path(r).is_dir()]
+    exclude_folders: list[str] = _as_str_list(cfg.get("ExcludeFolders"))
 
     et = resolve_exiftool(args.exiftool, PROJECT_ROOT)
     if not et:
         print()
         print(t(lang, "et_missing_startup"))
-        ans = input(t(lang, "et_install_prompt") + " ").strip()
+        try:
+            ans = input(t(lang, "et_install_prompt") + " ").strip()
+        except (EOFError, KeyboardInterrupt):
+            ans = "n"
         if ans == "" or ans.lower() == "y":
             install_exiftool(get_user_tools_dir(PROJECT_ROOT), lang=lang)
 
@@ -239,7 +286,12 @@ def interactive_menu(args: argparse.Namespace) -> int:
         print(t(lang, "menu_opt_0"))
         print("=" * 46)
 
-        choice = input(t(lang, "menu_prompt") + ": ").strip()
+        try:
+            choice = input(t(lang, "menu_prompt") + ": ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            print(t(lang, "menu_bye"))
+            return 0
         if choice == "0":
             print(t(lang, "menu_bye"))
             return 0
@@ -264,7 +316,7 @@ def interactive_menu(args: argparse.Namespace) -> int:
         elif choice == "6":
             run_gear_web(lang=lang, theme=str(cfg.get("Theme") or "auto"), auto_open=not args.no_open)
         elif choice == "2":
-            raw = input(t(lang, "prompt_add_root") + ": ").strip().strip('"')
+            raw = _normalize_cli_path(input(t(lang, "prompt_add_root") + ": "))
             if raw:
                 p = Path(raw)
                 if p.is_dir():
@@ -296,7 +348,10 @@ def interactive_menu(args: argparse.Namespace) -> int:
         elif choice == "5":
             cache_path = get_cache_path(PROJECT_ROOT)
             if cache_path.is_file():
-                cache_path.unlink()
+                try:
+                    cache_path.unlink()
+                except OSError as exc:
+                    print(f"[WARN] Failed to delete cache: {exc}")
             print(t(lang, "cache_cleared"))
             run_build(
                 roots=[Path(r) for r in photo_roots],
@@ -316,14 +371,18 @@ def interactive_menu(args: argparse.Namespace) -> int:
 def run_gear_web(lang: str, theme: str = "auto", auto_open: bool = True) -> int:
     """Run local HTTP Gear Workbench server in foreground until interrupted."""
     srv = GearWebServer(project_root=PROJECT_ROOT, default_lang=lang, default_theme=theme)
-    url = srv.start()
+    try:
+        url = srv.start()
+    except Exception as exc:
+        print(f"[ERROR] Failed to start Gear Workbench server: {exc}")
+        return 1
     print(t(lang, "gear_web_started", url))
     if auto_open:
         webbrowser.open(url)
+    stop_evt = threading.Event()
     try:
-        while True:
-            threading_event = __import__("threading").Event()
-            threading_event.wait(3600)
+        while not stop_evt.is_set():
+            stop_evt.wait(0.5)
     except KeyboardInterrupt:
         pass
     finally:
@@ -334,10 +393,11 @@ def run_gear_web(lang: str, theme: str = "auto", auto_open: bool = True) -> int:
 
 def main(argv: Optional[list[str]] = None) -> int:
     _ensure_stdio()
-    try:
-        sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
-    except Exception:
-        pass
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", line_buffering=True)
+        except Exception:
+            pass
 
     parser = argparse.ArgumentParser(description="lens-note: Offline photography data retrospective")
     parser.add_argument("roots", nargs="*", help="One or more photo root directories")
@@ -384,24 +444,41 @@ def main(argv: Optional[list[str]] = None) -> int:
             auto_open=not args.no_open,
         )
 
-    if args.gui or is_frozen():
-        initial_dirs = [r.strip('"') for r in (args.roots or []) if Path(r.strip('"')).is_dir()]
-        return launch_qt_gui(
-            initial_roots=initial_dirs or None,
-            project_root=PROJECT_ROOT,
-            open_browser_fn=open_in_browser,
+    has_cli_flags = any(
+        (
+            args.output,
+            args.no_open,
+            args.no_db,
+            args.no_cache,
+            args.catalog,
+            args.exclude,
+            args.update_gear_snapshot,
         )
+    )
+    if args.gui or (is_frozen() and not (args.roots and has_cli_flags)):
+        initial_dirs = [_normalize_cli_path(r) for r in (args.roots or []) if Path(_normalize_cli_path(r)).is_dir()]
+        try:
+            return launch_qt_gui(
+                initial_roots=initial_dirs or None,
+                project_root=PROJECT_ROOT,
+                open_browser_fn=open_in_browser,
+            )
+        except ImportError:
+            print("[ERROR] PySide6 is not installed (pip install -r requirements-build.txt).")
+            return 1
 
     if args.roots:
         roots = []
         for r in args.roots:
-            p = Path(r.strip('"'))
+            norm_r = _normalize_cli_path(r)
+            p = Path(norm_r)
             if not p.is_dir():
                 print(t(lang, "err_no_dir", r))
                 return 1
             roots.append(p)
-        excludes = list(cfg.get("ExcludeFolders", [])) + list(args.exclude or [])
+        excludes = _as_str_list(cfg.get("ExcludeFolders")) + list(args.exclude or [])
         out_path = Path(args.output) if args.output else None
+        upd_snap: Optional[bool] = True if args.update_gear_snapshot else (False if args.exclude else None)
         return run_build(
             roots=roots,
             lang=lang,
@@ -412,7 +489,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             use_cache=not args.no_cache,
             use_db=not args.no_db,
             auto_open=not args.no_open,
-            update_gear_snapshot=args.update_gear_snapshot,
+            update_gear_snapshot=upd_snap,
         )
 
     try:

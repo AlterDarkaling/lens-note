@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="../../releases">Download Latest Release</a>
+  <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="https://github.com/AlterDarkaling/lens-note/releases">Download Latest Release</a>
 </p>
 
 **lens-note** is a desktop + browser photography retrospective and gear asset tracker. Point it at your photo folders to generate an **interactive HTML shooting recap** and open a **local Gear Asset & Cost Workbench** right in your browser.
@@ -38,7 +38,7 @@
 ### Gear Asset & Cost Workbench
 - **Browser Inline Ledger**: Scan your library in the desktop launcher, then edit purchase prices, current/resale values, dates (`yyyymmdd` auto-formatted to `YYYY/MM/DD`), and notes directly in your browser.
 - **Cost-per-Shot & Depreciation**: Calculates total invested, current value, recovered cash, net depreciation, daily burn rate, and **gross / net cost per shot** (or **per keeper**).
-- **Leaderboards & Charts**: Includes **Top Retention**, **Best Cost/Shot**, **Depreciation Watchlist**, an adaptive **Asset Mix Donut**, and an **Efficiency Quadrant**.
+- **Leaderboards & Charts**: Includes **Top Retention**, **Best Value / Shot**, **Depreciation Watch**, an adaptive **Asset Mix Donut**, and an **Efficiency Quadrant**.
 - **Non-EXIF Gear Support**: Manually track lights, modifiers, tripods, and filters, attributing their cost to a linked camera/lens, across the whole library, or by custom shot estimates.
 - **Unified Right-Side Multi-Select Filters**: Filter by keyword, status, multi-select categories, and source — updating KPIs, leaderboards, charts, and the ledger table in sync. Includes one-click amount masking and standalone HTML snapshot export.
 
@@ -48,7 +48,7 @@
 
 ### Option 1: Portable Desktop App (Recommended)
 
-Download the archive for your OS from [**GitHub Releases**](../../releases) (Python and ExifTool are pre-bundled — extract and run):
+Download the archive for your OS from [**GitHub Releases**](https://github.com/AlterDarkaling/lens-note/releases) (Python and ExifTool are pre-bundled — extract and run):
 
 1. **Windows (`windows-x64.zip`)**: Extract and double-click `lens-note\LensNote.exe`, then drag your photo folders into the window.
 2. **macOS Apple Silicon (`macos-arm64.zip`)**: Extract `LensNote.app` into `/Applications`. On first launch of an unsigned build, **Right-click → Open** or run `xattr -cr /Applications/LensNote.app`.
@@ -58,7 +58,7 @@ Download the archive for your OS from [**GitHub Releases**](../../releases) (Pyt
 
 ### Option 2: Run from Source
 
-1. Ensure **Python 3.9+** is installed.
+1. Ensure **Python 3.9+** is installed (running from source also requires ExifTool — run `python lens_note.py --install-exiftool` to install it automatically).
 2. **Zero-dependency CLI**: Drag photo folders onto `Start-LensNote.bat`, or run:
    ```bash
    python lens_note.py "D:\Photos\2025" "D:\Photos\2026"
@@ -77,6 +77,9 @@ Download the archive for your OS from [**GitHub Releases**](../../releases) (Pyt
 <summary>Expand CLI flags, packaging, and test commands</summary>
 
 ```bash
+# Auto-download and install ExifTool
+python lens_note.py --install-exiftool
+
 # Multi-year combined recap
 python lens_note.py "D:\Photos\2025" "D:\Photos\2026"
 

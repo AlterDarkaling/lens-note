@@ -4,6 +4,12 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>lens-note · 镜头笔记</title>
+<script>
+try {
+  var _t = localStorage.getItem("ln_theme");
+  if (_t === "light" || _t === "dark") document.documentElement.setAttribute("data-theme", _t);
+} catch (e) {}
+</script>
 <style>
 :root {
   --bg: #0c0e12;
@@ -832,7 +838,7 @@ const state = {
 
 function tr(key, ...args) {
   let s = (I18N[state.lang] && I18N[state.lang][key]) || I18N.en[key] || key;
-  args.forEach((v, i) => { s = s.replace("{" + i + "}", v); });
+  args.forEach((v, i) => { s = s.replace("{" + i + "}", () => String(v)); });
   return s;
 }
 function escHtml(s) {
@@ -862,20 +868,21 @@ function gearFilterCode() {
   return state.gear === "camera" ? 0 : state.gear === "drone" ? 1 : state.gear === "gimbal" ? 2 : state.gear === "action" ? 3 : state.gear === "phone" ? 4 : -1;
 }
 
-function getFilteredRows(ignoreLensAndDate = false) {
+function getFilteredRows(opts = false) {
+  const ignoreLens = typeof opts === "boolean" ? opts : Boolean(opts && opts.ignoreLens);
+  const ignoreDate = typeof opts === "boolean" ? opts : Boolean(opts && opts.ignoreDate);
+  const ignoreYear = typeof opts === "object" && opts !== null && Boolean(opts.ignoreYear);
   const gc = gearFilterCode();
   const out = [];
   for (let i = 0; i < DATA.rows.length; i++) {
     const r = DATA.rows[i];
     if (state.burstFold && r[11] === 0) continue;
     if (gc !== -1 && r[5] !== gc) continue;
-    if (state.year !== "ALL" && DATE_Y[r[0]] !== state.year) continue;
+    if (!ignoreYear && state.year !== "ALL" && DATE_Y[r[0]] !== state.year) continue;
     if (state.month !== "ALL" && DATE_M[r[0]] !== state.month) continue;
     if (state.outing !== "ALL" && r[2] !== Number(state.outing)) continue;
-    if (!ignoreLensAndDate) {
-      if (state.lensIdx !== null && r[4] !== state.lensIdx) continue;
-      if (state.dateStr !== null && DATA.dates[r[0]] !== state.dateStr) continue;
-    }
+    if (!ignoreLens && state.lensIdx !== null && r[4] !== state.lensIdx) continue;
+    if (!ignoreDate && state.dateStr !== null && DATA.dates[r[0]] !== state.dateStr) continue;
     out.push(r);
   }
   return out;
@@ -1297,7 +1304,9 @@ function renderDualAxisBars(container, items, opts = {}) {
     const val = Math.round(maxShots * g / 4);
     const rVal = Math.round(maxRate * g / 4);
     svg += `<line x1="${padL}" y1="${y}" x2="${padL + pw}" y2="${y}" stroke="var(--border)" stroke-dasharray="3,3"/>`;
-    svg += `<text x="${padL - 6}" y="${y + 4}" text-anchor="end" font-size="10" fill="var(--text-dim)" font-family="var(--mono)">${val}</text>`;
+    if (g === 0 || maxShots >= 4 || Math.round(maxShots * (g - 1) / 4) !== val) {
+      svg += `<text x="${padL - 6}" y="${y + 4}" text-anchor="end" font-size="10" fill="var(--text-dim)" font-family="var(--mono)">${val}</text>`;
+    }
     svg += `<text x="${padL + pw + 6}" y="${y + 4}" text-anchor="start" font-size="10" fill="var(--accent-2)" font-family="var(--mono)">${rVal}%</text>`;
   }
 
@@ -1311,7 +1320,7 @@ function renderDualAxisBars(container, items, opts = {}) {
     const ry = padT + ph - (d.rate / maxRate) * ph;
     pts.push(`${cx.toFixed(1)},${ry.toFixed(1)}`);
 
-    const tip = escHtml(`<b>${d.title || d.label}</b><br/>${tr("legShots")}: ${d.shots}<br/>${tr("legKeepers")}: ${d.keepers}<br/>${tr("legRate")}: ${d.rate.toFixed(1)}%${d.extraTip ? `<br/>${d.extraTip}` : ""}`);
+    const tip = escHtml(`<b>${escHtml(d.title || d.label)}</b><br/>${tr("legShots")}: ${d.shots}<br/>${tr("legKeepers")}: ${d.keepers}<br/>${tr("legRate")}: ${d.rate.toFixed(1)}%${d.extraTip ? `<br/>${escHtml(d.extraTip)}` : ""}`);
     const clickAttr = d.clickVal ? ` data-click="${escHtml(d.clickVal)}" style="cursor:pointer"` : "";
     svg += `<g data-tip="${tip}"${clickAttr}>`;
     svg += `<rect x="${(cx - bw / 2).toFixed(1)}" y="${yAll.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="3" fill="var(--bar-muted-hover)"/>`;
@@ -1448,7 +1457,7 @@ function renderCalendar(rows) {
     const stroke = isSel ? `stroke="var(--text)" stroke-width="1.8"` : "";
     if (info) {
       const rate = (info.keepers / info.shots * 100).toFixed(1);
-      const tip = escHtml(`<b>${ds}</b> (${info.outing})<br/>${tr("legShots")}: ${info.shots}<br/>${tr("legKeepers")}: ${info.keepers} (${rate}%)`);
+      const tip = escHtml(`<b>${escHtml(ds)}</b> (${escHtml(info.outing)})<br/>${tr("legShots")}: ${info.shots}<br/>${tr("legKeepers")}: ${info.keepers} (${rate}%)`);
       svg += `<rect x="${x}" y="${y}" width="${cell}" height="${cell}" rx="3.5" fill="${fill}" ${stroke} data-tip="${tip}" data-date="${ds}" style="cursor:pointer"/>`;
     } else {
       svg += `<rect x="${x}" y="${y}" width="${cell}" height="${cell}" rx="3.5" fill="${fill}"/>`;
@@ -1605,7 +1614,12 @@ function renderFocalChart(rows) {
       label: mm + "mm", title: mm + " mm", shots: m.shots, keepers: m.keepers, rate: m.keepers / m.shots * 100, extraTip: _expTip(m)
     }));
   }
-  renderDualAxisBars(document.getElementById("focalChart"), items, { width: 520, height: 320, fontSize: 10.5 });
+  renderDualAxisBars(document.getElementById("focalChart"), items, {
+    width: 520,
+    height: 320,
+    fontSize: 10.5,
+    labelSkip: state.focalGroup !== "buckets" && items.length > 10 ? 2 : 1,
+  });
 }
 
 function computeLensServiceStats(rows) {
@@ -1864,7 +1878,7 @@ function renderQuadrant(rows, lensSvc) {
 
   // Reference pills on top and right edges
   const xPillTxt = tr("quadAvgX", refX.toFixed(0));
-  const yPillTxt = tr("quadAvgY", weightedY.toFixed(1));
+  const yPillTxt = tr("quadAvgY", refY.toFixed(1));
   svg += `<text x="${ax.toFixed(1)}" y="${padT - 7}" text-anchor="middle" font-size="9.5" font-family="var(--mono)" fill="var(--text-muted)">${escHtml(xPillTxt)}</text>`;
   svg += `<text x="${padL + pw - 5}" y="${(ay - 5).toFixed(1)}" text-anchor="end" font-size="9.5" font-family="var(--mono)" fill="var(--text-muted)">${escHtml(yPillTxt)}</text>`;
 
@@ -1924,7 +1938,8 @@ function renderQuadrant(rows, lensSvc) {
   ];
 
   labelOrder.forEach(n => {
-    const lw = Math.min(130, Math.max(38, n.label.length * 6.3 + 12));
+    const visualLen = Array.from(n.label).reduce((acc, ch) => acc + (ch.charCodeAt(0) > 127 ? 10.2 : 6.3), 0);
+    const lw = Math.min(148, Math.max(38, visualLen + 12));
     const lh = 16;
     let bestBox = null, bestScore = Infinity;
 
@@ -1984,9 +1999,9 @@ function renderQuadrant(rows, lensSvc) {
     const isRet = p.status === "retired";
     const statusLbl = tr("status_" + p.status);
     const tip = escHtml(
-      `<b>${p.name}</b> (${statusLbl})<br/>` +
-      `${tr("spanTipFmt", p.firstDate, p.lastDate, p.usedDays, p.spanDays, p.dayRate.toFixed(1), p.shotRate.toFixed(1), p.afterDays)}<br/>` +
-      `${tr("colShots")}: ${p.shots} (${p.globalShare.toFixed(1)}%) · ${tr("colKeepers")}: ${p.keepers} (${p.rate.toFixed(1)}%)`
+      `<b>${escHtml(p.name)}</b> (${escHtml(statusLbl)})<br/>` +
+      `${escHtml(tr("spanTipFmt", p.firstDate, p.lastDate, p.usedDays, p.spanDays, p.dayRate.toFixed(1), p.shotRate.toFixed(1), p.afterDays))}<br/>` +
+      `${escHtml(tr("colShots"))}: ${p.shots} (${p.globalShare.toFixed(1)}%) · ${escHtml(tr("colKeepers"))}: ${p.keepers} (${p.rate.toFixed(1)}%)`
     );
 
     const box = labelPlacements.get(p.idx);
@@ -2115,7 +2130,7 @@ function renderLensTimeline(lensSvc) {
     }
   });
 
-  const statusColor = st => (st === "workhorse" || st === "new") ? "var(--accent)" : st === "active" ? "#48bb78" : st === "trial" ? "#63b3ed" : "var(--text-dim)";
+  const statusColor = st => (st === "workhorse" || st === "new") ? "var(--accent)" : st === "active" ? "var(--ok, #2f855a)" : st === "trial" ? "var(--info, #2b6cb0)" : "var(--text-dim)";
 
   list.forEach((it, idx) => {
     const y = padT + idx * rowH;
@@ -2127,9 +2142,9 @@ function renderLensTimeline(lensSvc) {
     const x2 = xOfDate(it.lastDate);
     const statusLbl = tr("status_" + it.status);
     const laneTip = escHtml(
-      `<b>${it.name}</b> (${statusLbl})<br/>` +
-      `${tr("spanTipFmt", it.firstDate, it.lastDate, it.usedDays, it.spanDays, it.dayRate.toFixed(1), it.shotRate.toFixed(1), it.afterDays)}<br/>` +
-      `${tr("colShots")}: ${it.shots} · ${tr("colKeepers")}: ${it.keepers} (${it.rate.toFixed(1)}%)`
+      `<b>${escHtml(it.name)}</b> (${escHtml(statusLbl)})<br/>` +
+      `${escHtml(tr("spanTipFmt", it.firstDate, it.lastDate, it.usedDays, it.spanDays, it.dayRate.toFixed(1), it.shotRate.toFixed(1), it.afterDays))}<br/>` +
+      `${escHtml(tr("colShots"))}: ${it.shots} · ${escHtml(tr("colKeepers"))}: ${it.keepers} (${it.rate.toFixed(1)}%)`
     );
 
     svg += `<g data-lens="${it.idx}" style="cursor:pointer">`;
@@ -2147,12 +2162,12 @@ function renderLensTimeline(lensSvc) {
 
     it.monthStats.forEach((ms, ym) => {
       let midDs = ym + "-15";
-      if (midDs < lensSvc.minDate) midDs = lensSvc.minDate;
-      if (midDs > lensSvc.maxDate) midDs = lensSvc.maxDate;
+      if (midDs < it.firstDate) midDs = it.firstDate;
+      if (midDs > it.lastDate) midDs = it.lastDate;
       const mx = xOfDate(midDs);
       const mr = 3.2 + Math.sqrt(ms.shots / maxMonthShots) * 6.5;
       const mRate = ms.shots ? (ms.keepers / ms.shots * 100).toFixed(1) : "0.0";
-      const mTip = escHtml(`<b>${it.name} · ${ym}</b><br/>${tr("colShots")}: ${ms.shots}<br/>${tr("colKeepers")}: ${ms.keepers} (${mRate}%)`);
+      const mTip = escHtml(`<b>${escHtml(it.name)} · ${escHtml(ym)}</b><br/>${escHtml(tr("colShots"))}: ${ms.shots}<br/>${escHtml(tr("colKeepers"))}: ${ms.keepers} (${mRate}%)`);
       svg += `<circle cx="${mx.toFixed(1)}" cy="${cy}" r="${mr.toFixed(1)}" fill="${col}" fill-opacity="0.88" stroke="var(--bg-card)" stroke-width="1" data-tip="${mTip}"/>`;
     });
 
@@ -2377,6 +2392,10 @@ function renderOrient(rows) {
 }
 
 function renderHourChart(rows) {
+  if (!rows.length) {
+    document.getElementById("hourChart").innerHTML = `<div class="empty-msg">${tr("noData")}</div>`;
+    return;
+  }
   const hCounts = Array.from({ length: 24 }, (_, h) => ({
     label: String(h).padStart(2, "0"),
     title: String(h).padStart(2, "0") + ":00 - " + String(h).padStart(2, "0") + ":59",
@@ -2494,7 +2513,7 @@ function renderWrapped(rows, stats) {
         <div class="tag-list">${p.tags.map(tg => `<span class="tag">${escHtml(tg)}</span>`).join("")}</div>
         <div style="font-size:0.92rem;color:var(--text-muted);line-height:1.7">
           ${state.lang === "zh"
-            ? `在 <b style="color:var(--text)">${escHtml(p.scopeLabel)}</b> 共记录 <b style="color:var(--text)">${stats.total.toLocaleString()}</b> 次有效拍摄，跨越 <b style="color:var(--text)">${stats.activeDays}</b> 个拍摄日，收获 <b style="color:var(--accent-2)">${stats.keepers.toLocaleString()}</b> 张打星佳作（综合出片率 <b style="color:var(--accent-2)">${stats.rate.toFixed(1)}%</b>）。`
+            ? `在 <b style="color:var(--text)">${escHtml(p.scopeLabel)}</b> 共记录 <b style="color:var(--text)">${stats.total.toLocaleString()}</b> ${state.burstFold ? "次有效拍摄" : "张原始快门"}，跨越 <b style="color:var(--text)">${stats.activeDays}</b> 个拍摄日，收获 <b style="color:var(--accent-2)">${stats.keepers.toLocaleString()}</b> 张打星佳作（综合出片率 <b style="color:var(--accent-2)">${stats.rate.toFixed(1)}%</b>）。`
             : `Captured <b style="color:var(--text)">${stats.total.toLocaleString()}</b> ${state.burstFold ? "compositions" : "shots"} across <b style="color:var(--text)">${stats.activeDays}</b> active days in <b style="color:var(--text)">${escHtml(p.scopeLabel)}</b>, earning <b style="color:var(--accent-2)">${stats.keepers.toLocaleString()}</b> keepers (<b style="color:var(--accent-2)">${stats.rate.toFixed(1)}%</b> keeper rate).`
           }
         </div>
@@ -2635,7 +2654,7 @@ function computePosterMeta(rows) {
 
   // Lens Hall of Fame & Roast: best, worst/dust, longest-serving
   const allLenses = Array.from(lensSvc.items.values());
-  const namedLenses = allLenses.filter(it => it.name !== "");
+  const namedLenses = allLenses.filter(it => Boolean(DATA.lenses[it.idx] && DATA.lenses[it.idx].name));
   const lensPool = namedLenses.length ? namedLenses : allLenses;
   const calSpanDays = it => {
     const t0 = new Date(it.firstDate + "T00:00:00Z").getTime();
@@ -3060,16 +3079,18 @@ function renderPosterToCanvas(opts = {}) {
     roundRect(padX + 28, segY, segW, segH, 10);
     ctx.clip();
     let sx = padX + 28;
+    const endX = padX + 28 + segW;
     camsDisplay.forEach((cm, idx) => {
-      const sw = idx === camsDisplay.length - 1 ? (padX + 28 + segW - sx) : Math.max(6, Math.round(cm.share / 100 * segW));
+      const rem = Math.max(0, endX - sx);
+      const sw = idx === camsDisplay.length - 1 ? rem : Math.min(rem, Math.max(4, Math.round(cm.share / 100 * segW)));
       ctx.fillStyle = cm.color;
-      ctx.fillRect(sx, segY, sw, segH);
+      if (sw > 0) ctx.fillRect(sx, segY, sw, segH);
       sx += sw;
     });
     ctx.restore();
 
-    let camRowY = curY + 118;
-    camsDisplay.slice(0, 3).forEach(cm => {
+    let camRowY = curY + 114;
+    camsDisplay.forEach(cm => {
       ctx.fillStyle = cm.color;
       ctx.beginPath();
       ctx.arc(padX + 36, camRowY - 6, 7, 0, Math.PI * 2);
@@ -3363,13 +3384,15 @@ function exportWrappedPng() {
 }
 
 let unratedDismissed = false;
+const HAS_ANY_RATINGS = Array.isArray(DATA.rows) && DATA.rows.some(
+  r => (r[8] || 0) >= 1 || r[9] === 1 || (r[12] || 0) >= 1 || r[13] === 1
+);
 
 function renderUnratedBanner() {
   const el = document.getElementById("unratedBanner");
   if (!el) return;
-  const rated = DATA.health && Number(DATA.health.rated_photos || 0);
   const hasRows = Array.isArray(DATA.rows) && DATA.rows.length > 0;
-  if (!unratedDismissed && hasRows && rated === 0) {
+  if (!unratedDismissed && hasRows && !HAS_ANY_RATINGS) {
     el.innerHTML = `<span>${escHtml(tr("unratedNotice"))}</span><button class="notice-close" id="btnCloseUnrated" type="button" aria-label="Close">×</button>`;
     el.style.display = "flex";
     const btn = document.getElementById("btnCloseUnrated");
@@ -3380,17 +3403,23 @@ function renderUnratedBanner() {
 }
 
 function renderAll() {
+  hideTip();
+  document.title = state.lang === "en" ? "lens-note · Photography Data Recap" : "lens-note · 镜头笔记";
   renderControls();
   renderSectionHeaders();
   renderUnratedBanner();
-  const rowsBase = getFilteredRows(true);
+  const rowsBase = getFilteredRows({ ignoreLens: true, ignoreDate: false });
+  const rowsCal = getFilteredRows({ ignoreLens: false, ignoreDate: true, ignoreYear: state.year === "ALL" });
   const rows = getFilteredRows(false);
   const stats = computeStats(rows);
   const lensSvc = computeLensServiceStats(rowsBase);
 
+  const exportBtn = document.getElementById("btnExportPng");
+  if (exportBtn) exportBtn.disabled = rows.length === 0;
+
   renderKPIs(stats);
   renderTrend(rows);
-  renderCalendar(rows);
+  renderCalendar(rowsCal);
   renderFocalChart(rows);
   renderQuadrant(rowsBase, lensSvc);
   renderLensTimeline(lensSvc);
@@ -3443,6 +3472,7 @@ document.getElementById("btnReset").addEventListener("click", () => {
   state.outing = "ALL";
   state.gear = "ALL";
   state.thresh = 1;
+  if (DATA.years && DATA.years.length) state.calYear = DATA.years[DATA.years.length - 1];
   state.burstFold = true;
   state.lensIdx = null;
   state.dateStr = null;

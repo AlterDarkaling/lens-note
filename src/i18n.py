@@ -39,13 +39,13 @@ MESSAGES = {
         "no_roots_err": "[错误] 未配置任何照片目录，请先按 [2] 添加文件夹或拖入文件夹启动。",
         "et_missing_startup": "[提示] 未检测到 ExifTool（读取照片 EXIF 与星标必需）。",
         "et_install_prompt": "是否立即从官网自动下载并安装最新 64 位 ExifTool 到 tools\\？[Y/n] (回车默认 Yes)",
-        "et_inst_banner": "===== 自动安装 ExifTool (官方 Windows 64位) =====",
+        "et_inst_banner": "===== 自动安装 ExifTool =====",
         "et_inst_check": "正在从 exiftool.org 获取最新版本信息...",
         "et_inst_dl": "正在下载: {0}",
         "et_inst_extract": "正在解压配置到: {0}",
         "et_inst_ok": "[成功] ExifTool {0} 已就绪: {1}",
         "et_inst_fail": "[错误] ExifTool 自动安装失败: {0}",
-        "et_inst_manual": "备选方案: 可运行 winget install OliverBetz.ExifTool 或从 https://exiftool.org/ 手动下载放到 tools\\",
+        "et_inst_manual": "备选方案: 可通过系统包管理器（如 winget install OliverBetz.ExifTool / brew install exiftool）或从 https://exiftool.org/ 手动下载放到 tools 目录",
         "scan_start": "正在扫描照片库...",
         "scan_roots": "扫描目录: {0}",
         "scan_walk_done": "共发现图片 {0} 个（成片 {1} / RAW {2} / XMP {3}），跳过视频 {4} 个。",
@@ -190,7 +190,7 @@ MESSAGES = {
         "gui_workbench_status_off": "● 本地服务未启动（按需拉起 127.0.0.1）",
         "gui_workbench_status_on": "● 本地服务运行中: 127.0.0.1:{0}",
         "gui_workbench_snapshot_line": "最近快照: {0} · 全库 {1} 张 / {2} 成片",
-        "gui_workbench_snapshot_none": "尚未生成使用量快照（可点击“同步扫描器材”或先在“扫描与报告”页扫库）",
+        "gui_workbench_snapshot_none": "尚未生成使用量快照（可点击“同步扫描器材”或先在“扫描与生成”页扫库）",
         "gui_workbench_kpi_items": "建档器材",
         "gui_workbench_kpi_items_sub": "持有 {0} · 已出 {1}",
         "gui_workbench_kpi_valued": "估值覆盖",
@@ -257,13 +257,13 @@ MESSAGES = {
         "no_roots_err": "[ERROR] No photo folders configured. Press [2] to add or drag folders onto Start-LensNote.bat.",
         "et_missing_startup": "[INFO] ExifTool not found (required to read EXIF & ratings).",
         "et_install_prompt": "Auto-download latest 64-bit Windows ExifTool into tools\\ now? [Y/n] (Enter = Yes)",
-        "et_inst_banner": "===== Auto-Install ExifTool (Official Windows 64-bit) =====",
+        "et_inst_banner": "===== Auto-Install ExifTool =====",
         "et_inst_check": "Checking latest ExifTool download URL from exiftool.org...",
         "et_inst_dl": "Downloading: {0}",
         "et_inst_extract": "Extracting into: {0}",
         "et_inst_ok": "[OK] ExifTool {0} ready at: {1}",
         "et_inst_fail": "[ERROR] ExifTool auto-install failed: {0}",
-        "et_inst_manual": "Alternative: run 'winget install OliverBetz.ExifTool' or download from https://exiftool.org/ into tools\\",
+        "et_inst_manual": "Alternative: install via package manager (e.g. 'winget install OliverBetz.ExifTool' or 'brew install exiftool') or download from https://exiftool.org/ into tools/",
         "scan_start": "Scanning photo library...",
         "scan_roots": "Roots: {0}",
         "scan_walk_done": "Found {0} files (rendered {1} / RAW {2} / XMP {3}), skipped {4} video(s).",
@@ -328,11 +328,11 @@ MESSAGES = {
         "gui_cat_cancel": "Cancel",
         "gui_cat_saved": "Updated custom rating DB paths ({0} active)",
         "gui_et_ready": "● ExifTool Ready",
-        "gui_et_missing": "● ExifTool Missing",
+        "gui_et_missing": "● ExifTool Missing (Click to install)",
         "gui_btn_install_et": "Install ExifTool",
         "gui_installing_et": "Downloading and setting up ExifTool...",
         "gui_et_install_fail_msg": "Failed to install ExifTool automatically. Please check network or place exiftool in tools/.",
-        "gui_btn_run": "Generate & Open Report",
+        "gui_btn_run": "Generate && Open Report",
         "gui_btn_rescan": "Full Rescan",
         "gui_btn_open_last": "Open Report",
         "gui_btn_history": "History ({0}) ▾",
@@ -464,7 +464,8 @@ def detect_default_lang() -> str:
 
 def t(lang: str, key: str, *args) -> str:
     """Translate message key with optional positional format arguments."""
-    bundle = MESSAGES.get(lang, MESSAGES["zh"])
+    norm_lang = "en" if str(lang or "").lower().startswith("en") else "zh"
+    bundle = MESSAGES.get(norm_lang, MESSAGES["zh"])
     template = bundle.get(key, MESSAGES["en"].get(key, key))
     if args:
         return template.format(*args)

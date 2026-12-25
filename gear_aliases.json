@@ -70,22 +70,19 @@
     "RICOH GR III": { "name": "Ricoh GR III", "type": "camera", "crop": 1.5 },
     "RICOH GR IIIx": { "name": "Ricoh GR IIIx", "type": "camera", "crop": 1.5 }
   },
-  "lenses": {
-    "24.0 mm f/1.7": "DJI 24mm f/1.7 (Eq)",
-    "24.0mm f/1.7": "DJI 24mm f/1.7 (Eq)"
-  },
+  "lenses": {},
   "heuristics": {
     "gimbal_regex": "(?i)(Osmo\\s*Pocket|Pocket\\s*[23]|PP-101|OT-110|OT-210|Feiyu\\s*Pocket)",
-    "action_regex": "(?i)(GoPro|HERO\\d+|Osmo\\s*Action|Action\\s*[2-5]|AC00\\d|Insta360|Ace\\s*Pro|\\bX[234]\\b|\\bGO\\s*[23]\\b)",
+    "action_regex": "(?i)(GoPro|HERO\\d+|Osmo\\s*Action|Action\\s*[2-5]|AC00\\d|Insta360(?:.*\\bX[2-5]\\b)?|Ace\\s*Pro|\\bGO\\s*[23]\\b)",
     "drone_regex": "(?i)(DJI|FC\\d{4}|L2D-20c|Mavic|Phantom|Inspire|Avata)",
     "phone_regex": "(?i)(iPhone|Xiaomi|Redmi|HUAWEI|HONOR|OPPO|vivo|OnePlus|Pixel|SM-[A-Z]\\d+|Samsung|Galaxy|MEIZU|nubia|realme)",
     "crop_rules": [
+      { "regex": "(?i)GFX", "crop": 0.79 },
       { "regex": "(?i)ILCE-6\\d{3}|ZV-E10|FX30|NEX-", "crop": 1.5 },
       { "regex": "(?i)Canon.*EOS (R7|R10|R50|R100|M\\d+|\\d{2,4}D)", "crop": 1.6 },
       { "regex": "(?i)NIKON Z (30|50|fc)|NIKON D[357]\\d{3}|D500", "crop": 1.5 },
       { "regex": "(?i)FUJIFILM|X-T\\d|X-S\\d|X-H\\d|X-Pro|X100|X-E\\d", "crop": 1.5 },
       { "regex": "(?i)OM-1|OM-5|E-M\\d|DC-G9|DC-GH|DMC-G", "crop": 2.0 },
-      { "regex": "(?i)GFX", "crop": 0.79 },
       { "regex": "(?i)RICOH GR", "crop": 1.5 }
     ]
   }

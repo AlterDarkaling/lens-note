@@ -2,6 +2,7 @@
 """PyInstaller spec for lens-note portable Qt desktop bundle."""
 
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -74,6 +75,8 @@ coll = COLLECT(
 )
 
 if sys.platform == "darwin":
+    raw_ver = os.environ.get("LENS_NOTE_VERSION", "0.0.0").lstrip("v")
+    safe_ver = raw_ver if re.fullmatch(r"\d+(?:\.\d+){0,2}", raw_ver) else "0.0.0"
     app = BUNDLE(
         coll,
         name="LensNote.app",
@@ -81,7 +84,8 @@ if sys.platform == "darwin":
         info_plist={
             "CFBundleDisplayName": "lens-note",
             "CFBundleName": "lens-note",
-            "CFBundleShortVersionString": os.environ.get("LENS_NOTE_VERSION", "0.0.0").lstrip("v"),
+            "CFBundleShortVersionString": safe_ver,
+            "CFBundleVersion": safe_ver,
             "NSHighResolutionCapable": True,
         },
     )

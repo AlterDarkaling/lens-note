@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="../../releases">下载最新版</a>
+  <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="https://github.com/AlterDarkaling/lens-note/releases">下载最新版</a>
 </p>
 
 **lens-note（镜头笔记）** 是一款面向摄影师的本地摄影复盘与器材资产管理工具。指向你的照片目录，即可一键生成**离线可交互的摄影数据复盘报告**，并在浏览器中打开**器材资产工作台**，帮你算清出片率、焦段习惯、器材保值率与单张拍摄成本。
@@ -31,7 +31,7 @@
 ### 摄影数据复盘（Shooting Recap）
 - **出片率洞察**：结合星标与留用旗标，看清真正帮你出片的机身、镜头、焦段与单次拍摄。
 - **连拍归组 & RAW+JPG 去重**：自动识别相机连拍与包围曝光并合并为 1 次有效构图（支持一键切换回原始快门数）；同目录同名 `RAW + JPG + XMP` 自动去重，绝不重复计数。
-- **多软件星标融合**：自动读取图片内嵌星标、`.xmp` 边车，以及 **Lightroom Classic**（`.lrcat`）、**Capture One**、**像素蛋糕**、**影像之匠**、**Luminar Neo** 中的打星与留用标记。
+- **多软件星标融合**：自动读取图片内嵌星标、`.xmp` 边车，以及 **Lightroom Classic**（`.lrcat`）、**Capture One**、**像素蛋糕**、**酷雀 (PixPretty)**、**Luminar Neo** 中的打星与留用标记。
 - **多目录汇总 & 多设备支持**：可同时汇总多个年份文件夹（如 `2025` + `2026`），自动适配相机、无人机、云台相机（如 Pocket 3）、运动相机与手机，支持变焦镜头内部焦段热力图钻取。
 - **一键分享导出**：单文件离线 HTML 报告，支持 **暗黑 ↔ 浅色画报**、**中文 ↔ English** 切换与高清长图 PNG 导出。
 
@@ -48,7 +48,7 @@
 
 ### 方式一：下载免安装版（推荐）
 
-前往 [**GitHub Releases**](../../releases) 下载对应系统的压缩包（已内置运行时与 ExifTool，解压即用）：
+前往 [**GitHub Releases**](https://github.com/AlterDarkaling/lens-note/releases) 下载对应系统的压缩包（已内置运行时与 ExifTool，解压即用）：
 
 1. **Windows (`windows-x64.zip`)**：解压后双击 `lens-note\LensNote.exe`，将照片文件夹拖入窗口即可开始扫描。
 2. **macOS Apple Silicon (`macos-arm64.zip`)**：解压后将 `LensNote.app` 拖入「应用程序」。首次打开如遇系统提示，请 **右键 → 打开**，或在终端执行 `xattr -cr /Applications/LensNote.app`。
@@ -58,7 +58,7 @@
 
 ### 方式二：从源码运行
 
-1. 确保系统已安装 **Python 3.9+**。
+1. 确保系统已安装 **Python 3.9+**（源码模式需先安装 ExifTool，可执行 `python lens_note.py --install-exiftool` 自动安装）。
 2. **零依赖命令行模式**：直接将照片文件夹拖到 `Start-LensNote.bat`，或在终端运行：
    ```bash
    python lens_note.py "D:\Photos\2025" "D:\Photos\2026"
@@ -77,6 +77,9 @@
 <summary>点击展开常用 CLI 参数、打包脚本与测试命令</summary>
 
 ```bash
+# 自动下载并安装 ExifTool
+python lens_note.py --install-exiftool
+
 # 多目录汇总生成复盘报告
 python lens_note.py "D:\Photos\2025" "D:\Photos\2026"
 

@@ -60,6 +60,7 @@ class GearLedgerPage(QtWidgets.QWidget):
         self.lang = lang
         self._active_palette: dict[str, Any] = {}
         self._last_html: Optional[Path] = None
+        self._last_hint_state: Optional[tuple[str, tuple[Any, ...]]] = None
         self._ledger: dict[str, Any] = {}
         self._snapshot: Optional[dict[str, Any]] = None
         self._kpi_cards: list[tuple[QtWidgets.QWidget, QtWidgets.QLabel, QtWidgets.QLabel, QtWidgets.QLabel]] = []
@@ -100,7 +101,7 @@ class GearLedgerPage(QtWidgets.QWidget):
 
         # Primary Workbench Hero Card
         hero_card = QtWidgets.QFrame()
-        hero_card.setObjectName("CardFrame")
+        hero_card.setObjectName("Card")
         hero_lay = QtWidgets.QVBoxLayout(hero_card)
         hero_lay.setContentsMargins(20, 18, 20, 18)
         hero_lay.setSpacing(12)
@@ -108,12 +109,14 @@ class GearLedgerPage(QtWidgets.QWidget):
         top_row = QtWidgets.QHBoxLayout()
         top_row.setSpacing(10)
         self.title_lbl = QtWidgets.QLabel()
-        self.title_lbl.setObjectName("SectionHeader")
-        top_row.addWidget(self.title_lbl)
-        top_row.addStretch(1)
+        self.title_lbl.setObjectName("HeroTitle")
+        self.title_lbl.setWordWrap(True)
+        top_row.addWidget(self.title_lbl, 1)
         self.srv_badge = QtWidgets.QLabel()
         self.srv_badge.setObjectName("VersionPill")
-        top_row.addWidget(self.srv_badge)
+        self.srv_badge.setMinimumHeight(24)
+        self.srv_badge.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+        top_row.addWidget(self.srv_badge, 0)
         hero_lay.addLayout(top_row)
 
         self.desc_lbl = QtWidgets.QLabel()
@@ -151,7 +154,7 @@ class GearLedgerPage(QtWidgets.QWidget):
         self.kpi_grid.setSpacing(10)
         for _ in range(4):
             card = QtWidgets.QFrame()
-            card.setObjectName("CardFrame")
+            card.setObjectName("StatCard")
             cl = QtWidgets.QVBoxLayout(card)
             cl.setContentsMargins(14, 12, 14, 12)
             cl.setSpacing(4)
@@ -171,9 +174,11 @@ class GearLedgerPage(QtWidgets.QWidget):
 
         # Quick Offline & Sync Actions Card
         ops_card = QtWidgets.QFrame()
-        ops_card.setObjectName("CardFrame")
-        ops_lay = QtWidgets.QHBoxLayout(ops_card)
-        ops_lay.setContentsMargins(16, 12, 16, 12)
+        ops_card.setObjectName("Card")
+        ops_outer = QtWidgets.QVBoxLayout(ops_card)
+        ops_outer.setContentsMargins(16, 12, 16, 12)
+        ops_outer.setSpacing(8)
+        ops_lay = QtWidgets.QHBoxLayout()
         ops_lay.setSpacing(10)
 
         self.sync_btn = QtWidgets.QPushButton()
@@ -199,7 +204,8 @@ class GearLedgerPage(QtWidgets.QWidget):
         ops_lay.addWidget(self.gen_html_btn)
         ops_lay.addWidget(self.open_html_btn)
         ops_lay.addStretch(1)
-        ops_lay.addWidget(self.status_hint, 1)
+        ops_outer.addLayout(ops_lay)
+        ops_outer.addWidget(self.status_hint)
         root.addWidget(ops_card)
         root.addStretch(1)
 
@@ -214,12 +220,24 @@ class GearLedgerPage(QtWidgets.QWidget):
 
     def resizeEvent(self, event: Any) -> None:
         super().resizeEvent(event)
-        target_cols = 2 if self.width() < 760 else 4
+        target_cols = 2 if self.width() < 820 else 4
         if target_cols != self._kpi_cols:
             self._relayout_kpis(target_cols)
 
     def apply_theme(self, palette: dict[str, Any]) -> None:
         self._active_palette = dict(palette)
+        is_dark = palette.get("is_dark")
+        if is_dark is True:
+            self._server.default_theme = "dark"
+        elif is_dark is False:
+            self._server.default_theme = "light"
+        else:
+            self._server.default_theme = "auto"
+
+    def set_busy(self, busy: bool) -> None:
+        self.sync_btn.setEnabled(not busy)
+        self.gen_html_btn.setEnabled(not busy)
+        self.open_html_btn.setEnabled(not busy and bool(self._last_html and self._last_html.is_file()))
 
     def set_lang(self, lang: str) -> None:
         self.lang = "en" if lang == "en" else "zh"
@@ -243,10 +261,22 @@ class GearLedgerPage(QtWidgets.QWidget):
         self._kpi_cards[1][1].setText(t(self.lang, "gui_workbench_kpi_valued"))
         self._kpi_cards[2][1].setText(t(self.lang, "gui_workbench_kpi_dep"))
         self._kpi_cards[3][1].setText(t(self.lang, "gui_workbench_kpi_shot"))
+        if self._last_hint_state is not None:
+            hk, ha = self._last_hint_state
+            self.status_hint.setText(t(self.lang, hk, *ha))
         self._refresh_server_badge()
+
+    def _set_hint_key(self, key: str, *args: Any) -> None:
+        self._last_hint_state = (key, args)
+        self.status_hint.setText(t(self.lang, key, *args))
 
     def _refresh_server_badge(self) -> None:
         running = self._server.is_running
+        target_obj = "StatusPillReady" if running else "VersionPill"
+        if self.srv_badge.objectName() != target_obj:
+            self.srv_badge.setObjectName(target_obj)
+            self.srv_badge.style().unpolish(self.srv_badge)
+            self.srv_badge.style().polish(self.srv_badge)
         if running and self._server.port is not None:
             self.srv_badge.setText(t(self.lang, "gui_workbench_status_on", self._server.port))
             self.stop_web_btn.setEnabled(True)
@@ -255,15 +285,30 @@ class GearLedgerPage(QtWidgets.QWidget):
             self.stop_web_btn.setEnabled(False)
         self.open_html_btn.setEnabled(bool(self._last_html and self._last_html.is_file()))
 
-    def _build_normalizer(self) -> Optional[GearNormalizer]:
+    def _build_normalizer(self) -> GearNormalizer:
         try:
             aliases = get_aliases_path(self.project_root)
             user_aliases = get_user_aliases_path(self.project_root)
-            if aliases.is_file():
-                return GearNormalizer(aliases, user_aliases)
+            return GearNormalizer(
+                aliases if aliases.is_file() else None,
+                user_aliases if user_aliases.is_file() else None,
+            )
         except Exception:
-            pass
-        return None
+            return GearNormalizer()
+
+    def _discover_latest_gear_html(self) -> Optional[Path]:
+        try:
+            out_dir = get_output_dir(self.project_root)
+            if not out_dir.is_dir():
+                return None
+            cands = sorted(
+                out_dir.glob("lens-note-gear-assets-*.html"),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            return cands[0] if cands else None
+        except OSError:
+            return None
 
     def refresh_from_disk(self, normalizer: Optional[GearNormalizer] = None) -> None:
         norm = normalizer or self._build_normalizer()
@@ -274,20 +319,28 @@ class GearLedgerPage(QtWidgets.QWidget):
             if cache_path.is_file():
                 snap = build_snapshot_from_exif_cache(cache_path, normalizer=norm)
         self._snapshot = normalize_snapshot_aliases(snap, norm) if (snap and norm) else snap
+        if not (self._last_html and self._last_html.is_file()):
+            self._last_html = self._discover_latest_gear_html()
         self._render_summary()
 
     def on_scan_snapshot_updated(self, snapshot: dict[str, Any], normalizer: Optional[GearNormalizer] = None) -> None:
-        """Auto-sync ledger from freshly scanned snapshot without overwriting user prices."""
+        """Auto-sync ledger from freshly scanned snapshot through the server lock."""
         norm = normalizer or self._build_normalizer()
-        ledger_path = get_gear_ledger_path(self.project_root)
-        ledger = load_gear_ledger(ledger_path)
-        synced, counts = sync_snapshot_to_ledger(ledger, snapshot, normalizer=norm)
-        save_gear_ledger(ledger_path, synced)
+        try:
+            synced, counts = self._server.sync_snapshot(snapshot, normalizer=norm)
+        except Exception as exc:
+            self._last_hint_state = None
+            self.status_hint.setText(str(exc))
+            QtWidgets.QMessageBox.warning(self, t(self.lang, "gui_err_title"), str(exc))
+            return
         self._ledger = synced
         self._snapshot = normalize_snapshot_aliases(snapshot, norm) if norm else snapshot
         self._render_summary()
-        self.status_hint.setText(
-            t(self.lang, "gui_ledger_sync_done", counts["added"], counts["migrated"], counts["skipped_ignored"])
+        self._set_hint_key(
+            "gui_ledger_sync_done",
+            counts["added"],
+            counts["migrated"],
+            counts["skipped_ignored"],
         )
 
     def _on_external_ledger_changed(self) -> None:
@@ -331,9 +384,22 @@ class GearLedgerPage(QtWidgets.QWidget):
         self._kpi_cards[3][3].setText(t(self.lang, "gui_workbench_kpi_shot_sub", gross_shot))
 
     def _on_open_web_workbench(self) -> None:
-        url = self._server.start()
+        try:
+            url = self._server.start()
+        except Exception as exc:
+            self._last_hint_state = None
+            self.status_hint.setText(str(exc))
+            QtWidgets.QMessageBox.warning(self, t(self.lang, "gui_err_title"), str(exc))
+            return
         self._refresh_server_badge()
-        webbrowser.open(url)
+        opened = False
+        try:
+            opened = bool(webbrowser.open(url))
+        except Exception:
+            opened = False
+        if not opened:
+            self._last_hint_state = None
+            self.status_hint.setText(url)
 
     def _on_stop_web_workbench(self) -> None:
         self._server.stop()
@@ -343,7 +409,7 @@ class GearLedgerPage(QtWidgets.QWidget):
         norm = self._build_normalizer()
         self.refresh_from_disk(norm)
         if not self._snapshot:
-            self.status_hint.setText(t(self.lang, "gui_workbench_snapshot_none"))
+            self._set_hint_key("gui_workbench_snapshot_none")
             return
         self.on_scan_snapshot_updated(self._snapshot, norm)
 
@@ -353,24 +419,34 @@ class GearLedgerPage(QtWidgets.QWidget):
         out_dir = get_output_dir(self.project_root)
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         out_path = out_dir / f"lens-note-gear-assets-{stamp}.html"
-        built = build_gear_report_html(
-            ledger=self._ledger,
-            snapshot=self._snapshot,
-            template_path=get_gear_template_path(self.project_root),
-            output_path=out_path,
-            default_lang=self.lang,
-            mode="folded",
-            normalizer=norm,
-        )
+        try:
+            built = build_gear_report_html(
+                ledger=self._ledger,
+                snapshot=self._snapshot,
+                template_path=get_gear_template_path(self.project_root),
+                output_path=out_path,
+                default_lang=self.lang,
+                mode="folded",
+                normalizer=norm,
+            )
+        except Exception as exc:
+            self._last_hint_state = None
+            self.status_hint.setText(str(exc))
+            QtWidgets.QMessageBox.warning(self, t(self.lang, "gui_err_title"), str(exc))
+            return
         self._last_html = built
         self._refresh_server_badge()
-        self.status_hint.setText(t(self.lang, "gui_ledger_html_done", built.name))
+        self._set_hint_key("gui_ledger_html_done", built.name)
         if callable(self.open_browser_fn):
             self.open_browser_fn(built)
 
     def _on_open_html(self) -> None:
-        if self._last_html and self._last_html.is_file() and callable(self.open_browser_fn):
-            self.open_browser_fn(self._last_html)
+        if self._last_html and self._last_html.is_file():
+            if callable(self.open_browser_fn):
+                self.open_browser_fn(self._last_html)
+        else:
+            self._last_html = self._discover_latest_gear_html()
+            self._refresh_server_badge()
 
     def shutdown_server(self) -> None:
         self._server.stop()

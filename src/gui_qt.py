@@ -517,6 +517,11 @@ QPushButton#GhostSmallBtn:hover {{
     background-color: {p['btn_hover']};
     border-color: {p['accent']};
 }}
+QPushButton#GhostSmallBtn:disabled {{
+    color: {p['muted']};
+    background-color: {p['surface_alt']};
+    border-color: {p['card_border']};
+}}
 QPushButton#TextClearBtn {{
     background-color: transparent;
     border: none;
@@ -526,6 +531,9 @@ QPushButton#TextClearBtn {{
 }}
 QPushButton#TextClearBtn:hover {{
     color: {p['danger_text']};
+}}
+QPushButton#TextClearBtn:disabled {{
+    color: {p['muted']};
 }}
 QPushButton#RowRemoveBtn {{
     background-color: transparent;
@@ -543,6 +551,9 @@ QPushButton#RowRemoveBtn:hover {{
     background-color: {p['danger_hover_bg']};
     color: {p['danger_text']};
 }}
+QPushButton#RowRemoveBtn:disabled {{
+    color: {p['card_border']};
+}}
 QPushButton#WarnPillBtn {{
     background-color: {p['warn_bg']};
     border: 1px solid {p['warn_border']};
@@ -550,6 +561,11 @@ QPushButton#WarnPillBtn {{
     padding: 0px 12px;
     font-size: 11.5px;
     color: {p['warn_text']};
+}}
+QPushButton#WarnPillBtn:disabled {{
+    color: {p['muted']};
+    background-color: {p['surface_alt']};
+    border-color: {p['card_border']};
 }}
 QPushButton#HeaderPillBtn {{
     background-color: {p['pill_bg']};
@@ -562,6 +578,11 @@ QPushButton#HeaderPillBtn {{
 QPushButton#HeaderPillBtn:hover {{
     border-color: {p['accent']};
     color: {p['text']};
+}}
+QPushButton#HeaderPillBtn:disabled {{
+    color: {p['muted']};
+    background-color: {p['surface_alt']};
+    border-color: {p['card_border']};
 }}
 QPushButton#NavPillBtn {{
     background-color: transparent;
@@ -1149,7 +1170,7 @@ if _HAS_PYSIDE6:
             super().__init__(parent)
             self.setObjectName("FolderRow")
             self.folder_path = folder_path
-            self.setFixedHeight(46)
+            self.setMinimumHeight(46)
 
             lay = QtWidgets.QHBoxLayout(self)
             lay.setContentsMargins(10, 6, 8, 6)
@@ -1166,8 +1187,11 @@ if _HAS_PYSIDE6:
             p_obj = Path(folder_path)
             title_lbl = QtWidgets.QLabel(p_obj.name or folder_path)
             title_lbl.setObjectName("FolderName")
+            title_lbl.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
+            title_lbl.setToolTip(p_obj.name or folder_path)
             path_lbl = QtWidgets.QLabel(folder_path)
             path_lbl.setObjectName("FolderPath")
+            path_lbl.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
             path_lbl.setToolTip(folder_path)
             text_col.addWidget(title_lbl)
             text_col.addWidget(path_lbl)
@@ -1211,8 +1235,10 @@ if _HAS_PYSIDE6:
                 lambda r, e, l, th="auto", cc=None: _default_config_saver(self.project_root, r, e, l, th, cc)
             )
             self._busy = False
+            self._closing = False
             self._last_report: Optional[Path] = None
             self._last_health: Optional[dict[str, Any]] = None
+            self._last_done_elapsed: float = 0.0
             self._last_use_db: bool = True
             self._saved_reports_count: int = 0
             self._row_widgets: list[_FolderRowWidget] = []
@@ -1225,10 +1251,11 @@ if _HAS_PYSIDE6:
             self.theme_key: str = raw_theme if raw_theme in THEME_ORDER else "auto"
             self._active_palette: dict[str, Any] = resolve_theme_palette(self.theme_key)
 
-            saved_roots = [str(Path(r).resolve()) for r in (cfg.get("PhotoRoots") or []) if Path(r).is_dir()]
-            raw_excludes = list(cfg.get("ExcludeFolders") or [])
+            # Preserve saved external-drive paths even when temporarily unmounted
+            saved_roots = [str(Path(r).resolve()) for r in (cfg.get("PhotoRoots") or []) if isinstance(r, str) and r.strip()]
+            raw_excludes = [str(x).strip() for x in (cfg.get("ExcludeFolders") or []) if isinstance(x, str) and x.strip()]
             self.custom_catalogs: list[str] = [
-                str(Path(c).resolve()) for c in (cfg.get("CustomCatalogs") or []) if str(c).strip() and Path(c).is_file()
+                str(Path(c).resolve()) for c in (cfg.get("CustomCatalogs") or []) if isinstance(c, str) and c.strip()
             ]
             if initial_roots:
                 merged, _, _ = merge_dropped_folders(saved_roots, initial_roots)
@@ -1365,13 +1392,14 @@ if _HAS_PYSIDE6:
             self.title_label.setObjectName("TitleLabel")
             self.version_label = QtWidgets.QLabel(APP_VERSION)
             self.version_label.setObjectName("VersionPill")
-            self.version_label.setFixedHeight(20)
+            self.version_label.setMinimumHeight(20)
             title_top.addWidget(self.title_label)
             title_top.addWidget(self.version_label)
             title_top.addStretch(1)
 
             self.subtitle_label = QtWidgets.QLabel()
             self.subtitle_label.setObjectName("SubtitleLabel")
+            self.subtitle_label.setWordWrap(True)
             title_col.addLayout(title_top)
             title_col.addWidget(self.subtitle_label)
             header.addLayout(title_col, 1)
@@ -1380,17 +1408,18 @@ if _HAS_PYSIDE6:
             pills_col.setSpacing(6)
             self.et_status_label = QtWidgets.QLabel()
             self.et_status_label.setObjectName("StatusPillReady")
-            self.et_status_label.setFixedHeight(26)
+            self.et_status_label.setMinimumHeight(26)
             self.et_status_label.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
             self.et_install_btn = QtWidgets.QPushButton()
             self.et_install_btn.setObjectName("WarnPillBtn")
-            self.et_install_btn.setFixedHeight(26)
+            self.et_install_btn.setMinimumHeight(26)
             self.et_install_btn.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
             self.et_install_btn.clicked.connect(self._on_install_exiftool)
 
             self.theme_btn = QtWidgets.QPushButton()
             self.theme_btn.setObjectName("HeaderPillBtn")
-            self.theme_btn.setFixedHeight(26)
+            self.theme_btn.setMinimumHeight(26)
+            self.theme_btn.setSizePolicy(QtWidgets.QSizePolicy.Policy.Minimum, QtWidgets.QSizePolicy.Policy.Fixed)
             self.theme_btn.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
             self.theme_menu = QtWidgets.QMenu(self)
             self._theme_actions: dict[str, QtGui.QAction] = {}
@@ -1409,7 +1438,7 @@ if _HAS_PYSIDE6:
 
             self.lang_btn = QtWidgets.QPushButton()
             self.lang_btn.setObjectName("HeaderPillBtn")
-            self.lang_btn.setFixedHeight(26)
+            self.lang_btn.setMinimumHeight(26)
             self.lang_btn.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
             self.lang_btn.clicked.connect(self.toggle_language)
 
@@ -1684,6 +1713,7 @@ if _HAS_PYSIDE6:
                 act.setChecked(tkey == self.theme_key)
             cur_name = t(self.lang, f"gui_theme_{self.theme_key}")
             self.theme_btn.setText(f"{cur_name} ▾")
+            self.theme_btn.setMinimumWidth(self.theme_btn.sizeHint().width())
 
         def _apply_texts(self) -> None:
             self.setWindowTitle(t(self.lang, "gui_win_title"))
@@ -1716,8 +1746,13 @@ if _HAS_PYSIDE6:
             stat_keys = ("gui_stat_photos", "gui_stat_pairs", "gui_stat_keeper")
             for idx, (_, cap_lbl) in enumerate(self._stat_cards):
                 cap_lbl.setText(t(self.lang, stat_keys[idx]))
-            if not self._busy and not self.stats_frame.isVisible():
-                self.status_label.setText(t(self.lang, "gui_status_idle"))
+            if not self._busy:
+                if self.stats_frame.isVisible() and self._last_report is not None:
+                    self.status_label.setText(f"{t(self.lang, 'gui_stage_done', self._last_report.name)} ({self._last_done_elapsed:.2f}s)")
+                else:
+                    self.status_label.setText(t(self.lang, "gui_status_idle"))
+            for row_w in self._row_widgets:
+                row_w.rm_btn.setToolTip(t(self.lang, "gui_btn_remove"))
             self._refresh_diag_banner()
             self._refresh_exiftool_status()
             if hasattr(self, "ledger_page"):
@@ -1821,6 +1856,8 @@ if _HAS_PYSIDE6:
                 row_w.set_controls_enabled(not busy)
             self.clear_btn.setEnabled(not busy and len(self.photo_roots) > 0)
             self.open_last_btn.setEnabled(not busy and self._last_report is not None)
+            if hasattr(self, "ledger_page") and hasattr(self.ledger_page, "set_busy"):
+                self.ledger_page.set_busy(busy)
 
         def _set_drop_highlight(self, active: bool) -> None:
             if self.drop_frame.property("dropActive") == active:
@@ -2107,13 +2144,21 @@ if _HAS_PYSIDE6:
             self.summary_box.setVisible(True)
             target_dir = get_user_tools_dir(self.project_root)
 
+            def _emit_safe(sig: Any, *args: Any) -> None:
+                if self._closing:
+                    return
+                try:
+                    sig.emit(*args)
+                except RuntimeError:
+                    pass
+
             def _worker() -> None:
                 run_install_exiftool_task(
                     install_fn=install_exiftool,
                     target_dir=target_dir,
                     lang=lang_snapshot,
-                    on_log=self._bridge.install_log.emit,
-                    on_done=self._bridge.install_done.emit,
+                    on_log=lambda msg: _emit_safe(self._bridge.install_log, msg),
+                    on_done=lambda res: _emit_safe(self._bridge.install_done, res),
                 )
 
             threading.Thread(target=_worker, daemon=True).start()
@@ -2153,7 +2198,16 @@ if _HAS_PYSIDE6:
                 QtWidgets.QMessageBox.warning(
                     self,
                     t(self.lang, "gui_err_title"),
-                    t(self.lang, "gui_et_missing"),
+                    t(self.lang, "et_missing_startup"),
+                )
+                return
+
+            roots = [Path(r) for r in self.photo_roots if Path(r).is_dir()]
+            if not roots:
+                QtWidgets.QMessageBox.warning(
+                    self,
+                    t(self.lang, "gui_err_title"),
+                    t(self.lang, "gui_no_roots"),
                 )
                 return
 
@@ -2168,7 +2222,6 @@ if _HAS_PYSIDE6:
             use_cache = True if force_rescan else self.cache_cb.isChecked()
             use_db = self.db_cb.isChecked()
             self._last_use_db = use_db
-            roots = [Path(r) for r in self.photo_roots]
             excludes = list(self.exclude_folders)
             extra_catalogs = list(self.custom_catalogs)
             aliases_path = get_aliases_path(self.project_root)
@@ -2187,6 +2240,14 @@ if _HAS_PYSIDE6:
             self.summary_box.clear()
             self.summary_box.setVisible(False)
 
+            def _emit_safe(sig: Any, *args: Any) -> None:
+                if self._closing:
+                    return
+                try:
+                    sig.emit(*args)
+                except RuntimeError:
+                    pass
+
             def _worker() -> None:
                 try:
                     normalizer = GearNormalizer(aliases_path, user_aliases_path)
@@ -2199,19 +2260,20 @@ if _HAS_PYSIDE6:
                         use_cache=use_cache,
                         use_db=use_db,
                         lang=lang_snapshot,
-                        progress_callback=self._bridge.scan_progress.emit,
+                        progress_callback=lambda ev: _emit_safe(self._bridge.scan_progress, ev),
                         extra_catalogs=extra_catalogs,
                     )
                     built = build_html_report(dataset, template_path, out_path, default_lang=lang_snapshot)
-                    snap = aggregate_gear_usage_snapshot(
-                        dataset.get("photos", []),
-                        [str(r.resolve()) for r in roots],
-                        source_mode="scan",
-                    )
-                    save_gear_snapshot(snap_path, snap)
-                    self._bridge.scan_done.emit(dataset.get("health", {}), str(built))
+                    if dataset.get("photos"):
+                        snap = aggregate_gear_usage_snapshot(
+                            dataset.get("photos", []),
+                            [str(r.resolve()) for r in roots],
+                            source_mode="scan",
+                        )
+                        save_gear_snapshot(snap_path, snap)
+                    _emit_safe(self._bridge.scan_done, dataset.get("health", {}), str(built))
                 except Exception as exc:
-                    self._bridge.scan_error.emit(str(exc))
+                    _emit_safe(self._bridge.scan_error, str(exc))
 
             threading.Thread(target=_worker, daemon=True).start()
 
@@ -2287,6 +2349,7 @@ if _HAS_PYSIDE6:
             self._stat_cards[0][0].setText(f"{total:,}")
             self._stat_cards[1][0].setText(f"{deduped:,}")
             self._stat_cards[2][0].setText(f"{pct:.1f}%")
+            self._last_done_elapsed = elapsed
             self.stats_frame.setVisible(True)
             self._refresh_diag_banner()
             self.summary_box.setVisible(False)
@@ -2314,13 +2377,29 @@ if _HAS_PYSIDE6:
         def _on_open_last_report(self) -> None:
             if self._last_report and self._last_report.is_file():
                 self.open_browser_fn(self._last_report)
+            else:
+                self._refresh_last_report_state()
 
         def _on_open_output_dir(self) -> None:
             out_dir = get_output_dir(self.project_root)
             out_dir.mkdir(parents=True, exist_ok=True)
             open_path_in_os(out_dir)
 
+        def resizeEvent(self, event: QtGui.QResizeEvent) -> None:
+            super().resizeEvent(event)
+            if self._last_health and self.diag_frame.isVisible():
+                self._refresh_diag_banner()
+
         def closeEvent(self, event: QtGui.QCloseEvent) -> None:
+            self._closing = True
+            try:
+                app = QtWidgets.QApplication.instance()
+                if app is not None and hasattr(app, "styleHints"):
+                    hints = app.styleHints()
+                    if hasattr(hints, "colorSchemeChanged"):
+                        hints.colorSchemeChanged.disconnect(self._on_system_color_scheme_changed)
+            except Exception:
+                pass
             if hasattr(self, "ledger_page") and hasattr(self.ledger_page, "shutdown_server"):
                 try:
                     self.ledger_page.shutdown_server()
